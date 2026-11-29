@@ -10,7 +10,7 @@ Requires MelonLoader 0.7.3. RUMBLE 0.6 needs MelonLoader 0.7.3 with the [rumble-
 
 ## Settings
 
-With UIFramework installed, open its menu (F9 in keyboard mode) and select **RumbleFlightTrainer**. Use **General** for startup, **Physics** for structure and contact feedback, **Iron Boots** for the contact diagram, **Flight Path** for path prediction, and the other tabs (Speed, Heading, Climb/Sink, X/Z Location and Velocity) to configure individual readouts. Turn off the Physics or Iron Boots HUD with the switch at the top of its tab. Press **Save** to apply HUD changes. If the HUD is hidden, F8 shows it with the saved settings. `HudEnabledOnStartup` applies at the next launch.
+With UIFramework installed, open its menu (F9 in keyboard mode) and select **RumbleFlightTrainer**. Use **General** for startup, **Physics** for structure and contact feedback, **Iron Boots** for the contact diagram, **Flight Path** for path prediction, and the other tabs (Speed, Heading, Climb/Sink, X/Z Location and Velocity) to configure individual readouts. Turn off the Physics or Iron Boots HUD with the switch at the top of its tab. Press **Save** to apply HUD changes. If the HUD is hidden, F8 shows it with the saved settings. `HudEnabledOnStartup` applies at the next launch. The cosmetic options (line and text colors, line and outline thickness, font sizes, offsets and sizes) are not listed below; every one has a short description in the menu and as a comment in `UserData/MelonPreferences.cfg`.
 
 You can also edit `UserData/MelonPreferences.cfg` with the game closed. The startup setting lives in `[RumbleFlightTrainer]`. Existing HUD settings carry over from that section when you upgrade.
 
@@ -39,7 +39,6 @@ File section `[RumbleFlightTrainer_PhysicsHud]`.
 | `HudShowVelocityOnBreak` | `true` | Show two dashed arrows from a retained player hit: the structure's velocity in its color and yours in the player color, the two velocities the game's hit score uses. |
 | `HudShowPerStructureImpulse` | `false` | Show the strongest individual contact impulses and a separate gravity arrow while airborne. |
 | `HudPerStructureImpulseAtContact` | `false` | Start individual impulse arrows at their contact dots. Leave it `false` to start them at the HUD origin. |
-| `HitWarningOutlineThicknessMm` | `1.6` | Warning border width on each side of a predicted-hit stroke. Slider from 0 to 4 mm. |
 
 ### Iron Boots
 
@@ -51,17 +50,6 @@ File section `[RumbleFlightTrainer_IronBootsHud]`.
 | `IronBootsVerticalVelocityThreshold` | `1.0` | Show Iron Boots feedback below this vertical speed, in m/s. Negative means downward. |
 | `IronBootsLastContactHoldSeconds` | `5.0` | Seconds to keep the Iron Boots **Last contact** diagram. `0` hides the retained diagram. |
 
-Use `HudOffsetX`, `HudOffsetY`, and `HudOffsetZ` for the Physics HUD (defaults `0.0, 0.0, 0.0`). Use `IronBootsHudOffsetX`, `IronBootsHudOffsetY`, and `IronBootsHudOffsetZ` for the Iron Boots panel (defaults `0.31, 0.035, 0.0`). Positive offsets move the panel right, up, or farther away, respectively, in metres from the unadjusted HUD origin.
-
-Both HUD tabs have independent style sliders.
-
-| Setting | Default | Effect |
-| --- | --- | --- |
-| `LineThicknessMm` | `2.4` | Colored structure stroke width, from 0.8 to 3.2 mm. Other strokes adjust proportionally. |
-| `LineOutlineThicknessMm` | `1.0` | Black border width on each side of a stroke, from 0 to 4 mm. Zero hides it. |
-| `TextFontSize` | `8` | Size of the Physics status text or the Iron Boots labels, from 4 to 12. |
-| `TextOutlineWidth` | `1.0` | Black text outline, from 0 to 2. Zero hides it. |
-
 ### Flight Path
 
 Use the **Flight Path** tab or edit `[RumbleFlightTrainer_Instrument_flightPath]` in the same file. This tab holds the path prediction: a line along your own path, lines along the paths of held, flicked and just-released structures, wireframe copies of structures along their paths, and the warning-colored copy at a predicted hit. Every feature has its own switch and none depends on the Velocity tab. Paths and copies are off for you and on for held structures by default, and nothing draws while all three switches are off.
@@ -70,25 +58,19 @@ Use the **Flight Path** tab or edit `[RumbleFlightTrainer_Instrument_flightPath]
 | --- | --- | --- |
 | `ShowPredictedPath` | `false` | Draw a line from your body along your predicted motion. It uses your velocity and gravity while airborne, and assumes you keep no other input. |
 | `PredictedPathSeconds` | `1.0` | Seconds of motion the predicted path covers. Range 0.2 to 3. |
-| `PathLineThicknessMm` | `2.0` | Stroke width of your predicted path in mm. Range 0.5 to 8. |
-| `PathLineOutlineThicknessMm` | `0.5` | Black border per side of your predicted path in mm. Range 0 to 4. Zero hides it. |
 | `ShowPlayerProjections` | `false` | Draw wireframe copies of your capsule along your predicted path, using the same outline as the physics HUD. Physics HUD only: in the world they would block your view. Independent of `ShowPredictedPath`. |
-| `ShowStructureProjections` | `true` | Draw wireframe copies of each held, flicked or coasting structure along its predicted path, using the same outline as the physics HUD. A small cross, in the structure's color, marks where a structure touches your capsule. Independent of `HeldShowPredictedPath`. Replaces the single `ShowProjections` switch, whose saved value carries over. Predicted hit impacts are drawn regardless. |
+| `ShowStructureProjections` | `false` | Draw wireframe copies of each held, flicked or coasting structure along its predicted path, using the same outline as the physics HUD. A small cross, in the structure's color, marks where a structure touches your capsule. Independent of `HeldShowPredictedPath`. Replaces the single `ShowProjections` switch, whose saved value carries over. Predicted hit impacts are drawn regardless. |
 | `ProjectionIntervalSeconds` | `0.5` | Seconds between projected copies. The nearest copy sits up to this far ahead and moves one tick closer every tick before jumping back out, so the copies appear to flow past you. Range 0.1 to 1. |
 | `ProjectionOpacity` | `0.5` | Opacity of the wireframe projections, outline included. Range 0.05 to 1. |
-| `ProjectionLineScale` | `3.0` | Multiplier on the predicted-path stroke width for projection lines drawn in the world. Range 1 to 10. The physics HUD ignores it. |
-| `ProjectionOutlineScale` | `2.0` | Multiplier on the predicted-path outline width for projection lines drawn in the world. Range 0 to 10. |
-| `HeldShowPredictedPath` | `true` | Draw a line from each held, flicked or just-released structure along its predicted motion. While you hold or flick it, the path follows the game's hold or flick force and the structure bounces off the floor and other structures. A released structure follows the game's own physics for the time it has left in `HeldStructureSeconds`. If it would hit you hard enough to break, the path ends there and a copy of the structure in the warning color shows the hit. |
+| `HeldShowPredictedPath` | `false` | Draw a line from each held, flicked or just-released structure along its predicted motion. While you hold or flick it, the path follows the game's hold or flick force and the structure bounces off the floor and other structures. A released structure follows the game's own physics for the time it has left in `HeldStructureSeconds`. If it would hit you hard enough to break, the path ends there and a copy of the structure in the warning color shows the hit. |
 | `HeldPredictedPathSeconds` | `1.0` | Seconds of motion each held structure's path covers. Range 0.2 to 3. |
-| `HeldPathLineThicknessMm` | `2.0` | Stroke width of held-structure paths in mm. Range 0.5 to 8. |
-| `HeldPathLineOutlineThicknessMm` | `0.5` | Black border per side of those paths in mm. Range 0 to 4. |
 | `HeldStructureSeconds` | `1.0` | Seconds a structure stays after the hold or flick ends. Its path covers only the time left. Range 0 to 5. Zero hides it at once. |
 | `InPhysicsHud` | `true` | Draw the predicted paths, projections and held-structure circles in the scaled physics HUD around your capsule instead of in the world. Paths and copies stop at the HUD's edge. Ignored while `PhysicsHudEnabled` is `false`: everything then draws in the world. Renamed from `HeldInPhysicsHud`, and your saved value carries over. |
 
 ### Speed
 
 Edit `[RumbleFlightTrainer_Instrument_speed]` in the same file to configure the speed tape.
-The tape sits 0.42 m left of and 0.10 m above the unadjusted HUD origin by default. Move it with the Speed tab’s own offsets.
+The tape sits 0.42 m left of and 0.10 m above the unadjusted HUD origin by default.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -96,18 +78,6 @@ The tape sits 0.42 m left of and 0.10 m above the unadjusted HUD origin by defau
 | `ShowBox` | `true` | Draw the box around the speed and units. |
 | `ShowScale` | `true` | Show the scrolling ticks, scale labels, and end caps. |
 | `ShowScaleLine` | `true` | Show the vertical line behind the ticks when the scale is visible. |
-| `OffsetX` | `0.0` | Move the tape right or left from its default position, in metres. |
-| `OffsetY` | `0.0` | Move the tape up or down from its default position, in metres. |
-| `OffsetZ` | `0.0` | Move the tape farther from or closer to the headset, in metres. |
-| `LengthMeters` | `0.416` | Physical height of the scrolling scale in metres. Range 0.10 to 0.60. The 12 m/s window stretches to fit. Use the +/- buttons. |
-| `LineColor` | `#00FF00` | Hex RGB color of the scale, ticks, connector, and box. |
-| `LineThicknessMm` | `4.0` | Width of the colored stroke on the tape, ticks, connector, and box. Use the slider from 0.5 to 8 mm. |
-| `LineOutlineThicknessMm` | `1.0` | Width of the black border on each side of a stroke, from 0 to 4 mm. Set to 0 to turn it off. |
-| `TextColor` | `#00FF00` | Hex RGB color of the speed, units, and tick labels. |
-| `ValueFontSize` | `12` | Font size of the current speed. Range 2 to 20. |
-| `UnitFontSize` | `6` | Font size of `m/s` beside the current speed. Range 2 to 20. |
-| `TickFontSize` | `8` | Font size of the scale labels. Range 2 to 20. |
-| `TextOutlineWidth` | `1.0` | Black outline on the speed, units, and ticks. Range 0 to 2. Zero hides it. |
 
 ### Heading
 
@@ -117,20 +87,7 @@ Use the **Heading** tab or edit `[RumbleFlightTrainer_Instrument_heading]` in th
 | --- | --- | --- |
 | `Enabled` | `false` | Show the scrolling degree scale and current heading. |
 | `ShowCompassLabels` | `false` | Show compass directions on the tape. With the tape off, show the closest direction at the heading index. |
-| `OffsetY` | `0.0` | Move the heading display up or down in metres. Range −0.30 to 0.30. |
-| `OffsetZ` | `0.0` | Move the heading display farther from or closer to the headset in metres. Range −0.40 to 0.60. |
-| `WidthMeters` | `1.0` | Physical width of the scrolling scale. Range 0.35 to 1.50 m. |
 | `AngularSpanDegrees` | `0` | Bearing range shown across that width. Zero derives it from width and depth (about 60° at the default placement). Use a positive value up to 140° to set it manually. |
-| `LineColor` | `#00FF00` | Hex RGB color of the ticks and index. |
-| `LineThicknessMm` | `4.0` | Colored stroke width in mm. Range 0.5 to 8. |
-| `LineOutlineThicknessMm` | `1.0` | Black border per side in mm. Range 0 to 4. Zero hides it. |
-| `TextColor` | `#00FF00` | Hex RGB color of the degree labels. |
-| `ValueFontSize` | `12` | Font size of the current heading. Range 2 to 20. |
-| `TickFontSize` | `8` | Font size of the scrolling degree labels. Range 2 to 20. |
-| `TextOutlineWidth` | `1.0` | Black text outline. Range 0 to 2. Zero hides it. |
-| `CompassTextColor` | `#00FF00` | Hex RGB color of the direction labels. |
-| `CompassFontSize` | `8` | Font size of the direction labels. Range 2 to 20. |
-| `CompassTextOutlineWidth` | `1.0` | Black outline on direction labels. Range 0 to 2. Zero hides it. |
 
 ### Climb/Sink
 
@@ -141,13 +98,6 @@ Edit `[RumbleFlightTrainer_Instrument_climbRate]` in the same file. The readout 
 | `Enabled` | `false` | Show signed vertical speed in m/s, independently of the speed tape. |
 | `ShowCaption` | `true` | Show Climb/Sink above the value. |
 | `ShowUnits` | `true` | Show smaller `m/s` beside the value. Turn off both switches for a number-only readout. |
-| `OffsetX` | `0.0` | Move the readout right or left from its default position, in metres. |
-| `OffsetY` | `0.0` | Move the readout up or down from its default position, in metres. |
-| `OffsetZ` | `0.0` | Move the readout farther from or closer to the headset, in metres. |
-| `TextColor` | `#00FF00` | Hex RGB color of the value and caption. |
-| `ValueFontSize` | `12` | Font size of the vertical speed. Range 2 to 20. |
-| `UnitFontSize` | `6` | Font size of the caption and units. Range 2 to 20. |
-| `TextOutlineWidth` | `1.0` | Black text outline. Range 0 to 2. Zero hides it. |
 
 ### X/Z Location
 
@@ -156,12 +106,6 @@ Edit `[RumbleFlightTrainer_Instrument_xzLocation]` in the same file. The panel s
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `Enabled` | `false` | Show X/Z location independently of the other instruments. |
-| `OffsetX` | `0.0` | Move the readout right or left from its default position, in metres. |
-| `OffsetY` | `0.0` | Move the readout up or down from its default position, in metres. |
-| `OffsetZ` | `0.0` | Move the readout farther from or closer to the headset, in metres. |
-| `TextColor` | `#00FF00` | Hex RGB color of both coordinates. |
-| `ValueFontSize` | `12` | Font size of the readout. Range 2 to 20. |
-| `TextOutlineWidth` | `1.0` | Black text outline. Range 0 to 2. Zero hides it. |
 
 ### Velocity
 
@@ -170,16 +114,7 @@ Use the **Velocity** tab or edit `[RumbleFlightTrainer_Instrument_velocity]` in 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `ShowReticle` | `false` | Draw the circle-and-wings reticle on your velocity. It does not need the path features. |
-| `LineColor` | `#00FF00` | Hex RGB color of the marker. |
-| `LineThicknessMm` | `4.0` | Colored stroke width in mm. Range 0.5 to 8. |
-| `LineOutlineThicknessMm` | `1.0` | Black border per side in mm. Range 0 to 4. Zero hides it. |
-| `DistanceMeters` | `5.0` | Distance from your body to the reticle in metres. Range 1 to 20. The reticle keeps the same apparent size at any distance. |
-| `SizeMeters` | `0.03` | Radius of the circle in metres, measured at 1 m. Range 0.01 to 0.08. |
 | `HeldShowReticle` | `false` | Draw a circle on each held structure's velocity, in the structure's physics HUD color. |
-| `HeldLineThicknessMm` | `4.0` | Stroke width of held-structure circles in mm. Range 0.5 to 8. |
-| `HeldLineOutlineThicknessMm` | `1.0` | Black border per side of those circles in mm. Range 0 to 4. |
-| `HeldSizeMeters` | `0.021` | Radius of held-structure circles in metres, measured at 1 m. Range 0.01 to 0.08. |
-| `HeldDistanceMeters` | `5.0` | Distance from a held structure to its circle in metres. Range 1 to 20. |
 
 <!-- package-readme-end -->
 

@@ -224,7 +224,7 @@ internal sealed class HudInstrumentSettings
                     "Draw wireframe copies of your capsule along your predicted path. They appear in the physics HUD only (in the world they would block the view).");
                 if (!oldEnabled)
                     showPlayerProjections = TurnOff("ShowPlayerProjections");
-                showStructureProjections = ReadSwitch(category, "ShowStructureProjections", oldProjections, true,
+                showStructureProjections = ReadSwitch(category, "ShowStructureProjections", oldProjections, false,
                     "Draw wireframe copies of each held, flicked or coasting structure along its predicted path. A small cross marks where a structure touches you.");
                 if (!oldEnabled)
                     showStructureProjections = TurnOff("ShowStructureProjections");
@@ -236,7 +236,7 @@ internal sealed class HudInstrumentSettings
                     "Multiplier on the predicted-path outline width for projection lines drawn in the world.", 1);
                 projectionOpacity = ReadNumber("ProjectionOpacity", FighterFlightPath.ProjectionOpacity,
                     "Opacity of the wireframe projections, outline included. 1 is solid.", 2);
-                heldShowPredictedPath = ReadSwitch(category, "HeldShowPredictedPath", true, true,
+                heldShowPredictedPath = ReadSwitch(category, "HeldShowPredictedPath", false, false,
                     "Draw a line along each held structure's predicted path.");
                 if (!oldEnabled || !oldHeldShow)
                     heldShowPredictedPath = TurnOff("HeldShowPredictedPath");

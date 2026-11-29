@@ -30,8 +30,8 @@ in-game observation; the sample is given), **Assumed** (inferred or untested).
 | Flick settings (live) | `holdForceScalar` 1,000, `TorqueMultiplier` 6, detach thresholds effectively off | Verified |
 | PID controller | `PIDControllerVelocity`: proportional `mass × kp ⊙ error`; integral `mass × ki ⊙ ∫error dt` (no clamp); derivative taken against the body's measured velocity | Verified (structure) |
 | PID gains | Mass-ranged list per structure. Hold: kp 1, ki 0, kd 8 (Ball, Disc), 9 (RockCube, Pillar, SmallRock), 11 (Wall), 15 (LargeRock). Flick: kp 1, ki 0.1, kd 6, 7, 8.5 (Wall, LargeRock) | Verified (live values) |
-| Target point | `ConstructHoldPosition`: `base = head + (0, headOffset, 0)`, `d = hand − base`, `target = base + n·d + 0.5·n2·d/|d|`; flick does the same with the hand midpoint. `n`/`n2` by structure: 3 / 0.5 (Ball, Disc), 2.5 / 1 (RockCube, Pillar, SmallRock), 2 / 1.5 (Wall), 2.5 / 2 (LargeRock) | Verified |
-| Hold ends | After the force step, if `|rb.linearVelocity|² ≥ threshold²` (8 m/s both free and grounded) | Verified |
+| Target point | `ConstructHoldPosition`: `base = head + (0, headOffset, 0)`, `d = hand − base`, `target = base + n·d + 0.5·n2·d/‖d‖`; flick does the same with the hand midpoint. `n`/`n2` by structure: 3 / 0.5 (Ball, Disc), 2.5 / 1 (RockCube, Pillar, SmallRock), 2 / 1.5 (Wall), 2.5 / 2 (LargeRock) | Verified |
+| Hold ends | After the force step, if `‖rb.linearVelocity‖² ≥ threshold²` (8 m/s both free and grounded) | Verified |
 | Two hands | Each hand runs its own hold coroutine with its own PID; their forces add | Assumed (per-instance coroutine) |
 | Grounded hold | A pooled `JointControl` (`ConfigurableJoint`) connected to the structure: Y and all three rotations locked, X and Z free, no detach conditions; the force goes through `JointControl.AddForce`, horizontal components only, with `GroundedForcePercentage` | Verified |
 | Grounded hold friction | Weight carried by the joint, so floor friction is small | Assumed |
