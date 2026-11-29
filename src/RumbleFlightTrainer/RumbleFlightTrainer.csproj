@@ -5,7 +5,13 @@
     <Version>1.2.0</Version>
   </PropertyGroup>
 
+  <ItemGroup Condition="'$(RumbleGameDir)' != ''">
+    <!-- Rigidbody.centerOfMass and the other mass properties mention float3 from this assembly. -->
+    <Reference Include="UnityEngine.MathematicsModule" HintPath="$(InteropDir)/UnityEngine.MathematicsModule.dll" />
+  </ItemGroup>
+
   <ItemGroup>
     <EmbeddedResource Include="Runtime/Assets/Wireframes/*.json" LogicalName="RumbleFlightTrainer.Wireframes.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Runtime/Assets/HudPalettes.json" LogicalName="RumbleFlightTrainer.HudPalettes.json" />
   </ItemGroup>
 </Project>

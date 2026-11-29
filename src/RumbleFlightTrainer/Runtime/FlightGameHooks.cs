@@ -5,11 +5,6 @@ using Il2CppRUMBLE.Players;
 using Il2CppRUMBLE.Players.Subsystems;
 using MelonLoader;
 using UnityEngine;
-using HitRoutine = Il2CppRUMBLE.MoveSystem.CombatManager.__c__DisplayClass91_0.__ProcessPlayerHitEvent_g__MasterClient_0_d;
-using BelowRoutine = Il2CppRUMBLE.MoveSystem.CombatManager.__c__DisplayClass93_0.__ProcessPlayerHitFromBeneathEvent_g__MasterClient_0_d;
-using JumpRoutine = Il2CppRUMBLE.MoveSystem.CombatManager.__c__DisplayClass96_0.__ProcessJumpOnStructureEvent_g__MasterClient_0_d;
-using RemoteJumpRoutine = Il2CppRUMBLE.MoveSystem.CombatManager.__c__DisplayClass96_0.__ProcessJumpOnStructureEvent_g__RemoteClient_1_d;
-
 using HoldRoutine = Il2CppRUMBLE.MoveSystem.HoldModifier._Execute_d__18;
 using FlickRoutine = Il2CppRUMBLE.MoveSystem.FlickModifier._Execute_d__19;
 
@@ -21,6 +16,7 @@ internal sealed class FlightGameHooks : IDisposable
     private readonly MelonLogger.Instance logger;
     private readonly List<MethodBase> methods = new();
     private static StructureTelemetry? Active => FlightRuntime.ActiveTelemetry;
+    // Whether the collision callbacks the break timeline relies on could be hooked.
     public bool StructureCollisionProbeInstalled { get; }
     public bool EnvironmentCollisionProbeInstalled { get; }
 
@@ -41,11 +37,13 @@ internal sealed class FlightGameHooks : IDisposable
             finalizer: nameof(PlayerHitFinalizer));
         Patch(typeof(CombatManager), nameof(CombatManager.GetPjotrVelocityFactor), nameof(PlayerHitScorePostfix), postfix: true);
         Patch(typeof(CombatManager), nameof(CombatManager.RegisterCombatEvent), nameof(RegisterCombatEventPrefix));
-        Patch(typeof(HitRoutine), nameof(HitRoutine.MoveNext), nameof(HitHealthPrefix), finalizer: nameof(CombatHealthFinalizer));
-        Patch(typeof(BelowRoutine), nameof(BelowRoutine.MoveNext), nameof(BelowHealthPrefix), finalizer: nameof(CombatHealthFinalizer));
-        Patch(typeof(JumpRoutine), nameof(JumpRoutine.MoveNext), nameof(JumpHealthPrefix), finalizer: nameof(CombatHealthFinalizer));
-        Patch(typeof(RemoteJumpRoutine), nameof(RemoteJumpRoutine.MoveNext), nameof(RemoteJumpHealthPrefix),
-            finalizer: nameof(CombatHealthFinalizer));
+        hitRoutine = PatchRoutine("__c__DisplayClass91_0", "__ProcessPlayerHitEvent_g__MasterClient_0_d", 1, 3, nameof(HitHealthPrefix));
+        belowRoutine = PatchRoutine("__c__DisplayClass93_0", "__ProcessPlayerHitFromBeneathEvent_g__MasterClient_0_d", 0, 2,
+            nameof(BelowHealthPrefix));
+        jumpRoutine = PatchRoutine("__c__DisplayClass96_0", "__ProcessJumpOnStructureEvent_g__MasterClient_0_d", 0, 2,
+            nameof(JumpHealthPrefix));
+        remoteJumpRoutine = PatchRoutine("__c__DisplayClass96_0", "__ProcessJumpOnStructureEvent_g__RemoteClient_1_d", 1, 2,
+            nameof(RemoteJumpHealthPrefix));
         StructureCollisionProbeInstalled = Patch(typeof(CombatManager), nameof(CombatManager.RegisterStructureCollisionEvent),
             nameof(StructureCollisionPrefix), parameterTypes: new[] { typeof(Structure), typeof(Structure), typeof(Collision) });
         bool environmentEnter = Patch(typeof(Structure), nameof(Structure.OnCollisionEnter), nameof(EnvironmentEnterPrefix),
@@ -68,6 +66,20 @@ internal sealed class FlightGameHooks : IDisposable
                 logger.Warning($"Could not remove flight hook {method.Name}: {error.Message}");
             }
         }
+    }
+
+    // Looked up by name at run time because the generated type names differ between binding generators.
+    private static CombatRoutine? hitRoutine, belowRoutine, jumpRoutine, remoteJumpRoutine;
+
+    private CombatRoutine? PatchRoutine(string closureClass, string originalName, int generatedIndex, int generatedCount, string hook)
+    {
+        var routine = CombatRoutine.Find(closureClass, originalName, generatedIndex, generatedCount, out string description);
+        if (routine is null)
+        {
+            logger.Warning($"Flight hook for {originalName} skipped: {description}");
+            return null;
+        }
+        return Patch(routine.Type, "MoveNext", hook, finalizer: nameof(CombatHealthFinalizer)) ? routine : null;
     }
 
     private bool Patch(Type gameType, string methodName, string hook, bool postfix = false, Type[]? parameterTypes = null,
@@ -125,20 +137,20 @@ internal sealed class FlightGameHooks : IDisposable
             capture.Guard("player_hit_event_score", () => capture.MatchPlayerHitScore(__0));
     }
 
-    private static void HitHealthPrefix(HitRoutine __instance, out HealthFrame? __state) =>
-        __state = BeginCombatHealth(capture => __instance.__4__this?.playerHitEvent is { } hit
+    private static void HitHealthPrefix(object __instance, out HealthFrame? __state) =>
+        __state = BeginCombatHealth(capture => hitRoutine?.Owner(__instance) is CombatManager.__c__DisplayClass91_0 { playerHitEvent: { } hit }
             ? capture.BeginCombatHealth(hit.Player, hit.StructureSnapshot, "player_hit", hit.Timestamp) : null);
 
-    private static void BelowHealthPrefix(BelowRoutine __instance, out HealthFrame? __state) =>
-        __state = BeginCombatHealth(capture => __instance.__4__this?.playerHitEvent is { } hit
+    private static void BelowHealthPrefix(object __instance, out HealthFrame? __state) =>
+        __state = BeginCombatHealth(capture => belowRoutine?.Owner(__instance) is CombatManager.__c__DisplayClass93_0 { playerHitEvent: { } hit }
             ? capture.BeginCombatHealth(hit.Player, hit.StructureSnapshot, "player_hit_from_beneath", hit.Timestamp) : null);
 
-    private static void JumpHealthPrefix(JumpRoutine __instance, out HealthFrame? __state) =>
-        __state = BeginCombatHealth(capture => __instance.__4__this?.jumpOnStructureEvent is { } jump
+    private static void JumpHealthPrefix(object __instance, out HealthFrame? __state) =>
+        __state = BeginCombatHealth(capture => jumpRoutine?.Owner(__instance) is CombatManager.__c__DisplayClass96_0 { jumpOnStructureEvent: { } jump }
             ? capture.BeginCombatHealth(jump.Player, jump.StructureSnapshot, "jump_on_structure", jump.Timestamp) : null);
 
-    private static void RemoteJumpHealthPrefix(RemoteJumpRoutine __instance, out HealthFrame? __state) =>
-        __state = BeginCombatHealth(capture => __instance.__4__this?.jumpOnStructureEvent is { } jump
+    private static void RemoteJumpHealthPrefix(object __instance, out HealthFrame? __state) =>
+        __state = BeginCombatHealth(capture => remoteJumpRoutine?.Owner(__instance) is CombatManager.__c__DisplayClass96_0 { jumpOnStructureEvent: { } jump }
             ? capture.BeginCombatHealth(jump.Player, jump.StructureSnapshot, "jump_on_structure", jump.Timestamp) : null);
 
     private static HealthFrame? BeginCombatHealth(Func<StructureTelemetry, StructureTelemetry.CombatHealthSample?> read)
@@ -226,7 +238,7 @@ internal sealed class FlightGameHooks : IDisposable
         StructureTelemetry.HudModifierStep? step = null;
         capture.Guard("hud_hold_force_begin", () => step = capture.BeginHudModifierStep(
             __instance.Pointer, "hold", __instance.processor, __instance.config, __instance.__8__1?.structure,
-            __instance.__8__1?.rb));
+            __instance.__8__1?.rb, () => ReadHoldDrive(__instance)));
         __state = step;
     }
 
@@ -238,9 +250,97 @@ internal sealed class FlightGameHooks : IDisposable
         StructureTelemetry.HudModifierStep? step = null;
         capture.Guard("hud_flick_force_begin", () => step = capture.BeginHudModifierStep(
             __instance.Pointer, "flick", __instance.processor, __instance.config, __instance.__8__1?.structure,
-            __instance.__8__1?.rb));
+            __instance.__8__1?.rb, () => ReadFlickDrive(__instance)));
         __state = step;
     }
+
+    // The head and hand positions the fitted path model needs. A failed read just means no force prediction.
+    // A reach value of zero means "not read", so only positive values count. The head offset is negative (the game's is -0.15 m).
+    private static float Finite(float value) => float.IsFinite(value) && value > 0f ? value : 0f;
+    private static float FiniteOffset(float value) => float.IsFinite(value) ? value : 0f;
+
+    // The velocity PID's gains (the x of each vector). A failed read is just zeros, which selects the fitted constants.
+    private static (float Kp, float Ki, float Kd) ReadGains(Il2CppRUMBLE.Utilities.PIDControllerVelocity? controller)
+    {
+        try
+        {
+            return controller == null ? default : (controller.proportionalGain.x, controller.integralGain.x, controller.derivativeGain.x);
+        }
+        catch
+        {
+            return default;
+        }
+    }
+
+    private static bool breakSpeedsLogged;
+    private static readonly HashSet<string> Warned = new();
+
+    // A failed read of the drive means no force prediction for that structure. Say so once.
+    private static void WarnOnce(string kind, Exception error)
+    {
+        if (Warned.Add(kind))
+            MelonLogger.Warning($"Could not read the game's {kind} drive, so the prediction skips it: {error.Message}");
+    }
+
+    private static ModifierDrive? ReadHoldDrive(HoldRoutine routine)
+    {
+        try
+        {
+            var head = routine._headTransform_5__3;
+            var hand = routine._handTransform_5__4;
+            if (head == null || hand == null)
+                return null;
+            float percentage = Convert.ToSingle(routine.__4__this.ForcePercentage, System.Globalization.CultureInfo.InvariantCulture);
+            float grounded = Convert.ToSingle(routine.__4__this.GroundedForcePercentage, System.Globalization.CultureInfo.InvariantCulture);
+            // The game's own reach values for this mass (set when the hold starts), and its head offset.
+            float n = routine.__8__1?.n ?? 0f, n2 = routine.__8__1?.n2 ?? 0f;
+            float headOffset = Convert.ToSingle(routine.__4__this.headOffset, System.Globalization.CultureInfo.InvariantCulture);
+            var (kp, ki, kd) = ReadGains(routine._velocityPIDController_5__2);
+            // The hold ends when the structure's speed reaches these (read from the modifier; zero falls back to 8 m/s in the model).
+            float breakSpeed = Finite(Convert.ToSingle(routine.__4__this.VelocityTreshold, System.Globalization.CultureInfo.InvariantCulture));
+            float groundedBreak = Finite(Convert.ToSingle(routine.__4__this.GroundedVelocityTreshold, System.Globalization.CultureInfo.InvariantCulture));
+            if (!breakSpeedsLogged)
+            {
+                breakSpeedsLogged = true;
+                MelonLogger.Msg($"Hold break speeds read from the game: {breakSpeed:0.##} m/s free, {groundedBreak:0.##} m/s grounded.");
+            }
+            return new ModifierDrive(ModifierKind.Hold, ToNumerics(head.position), ToNumerics(hand.position),
+                percentage / 2500f, GroundScale: grounded / 2500f, Reach: Finite(n), ReachOffset: Finite(n2),
+                HeadOffset: FiniteOffset(headOffset), Kp: kp, Ki: ki, Kd: kd, BreakSpeed: breakSpeed, GroundedBreakSpeed: groundedBreak);
+        }
+        catch (Exception error)
+        {
+            WarnOnce("hold", error);
+            return null;
+        }
+    }
+
+    private static ModifierDrive? ReadFlickDrive(FlickRoutine routine)
+    {
+        try
+        {
+            var display = routine.__8__1;
+            var head = routine._head_5__2;
+            if (display?.rightHand == null || display.leftHand == null || head == null)
+                return null;
+            float scalar = Convert.ToSingle(routine.__4__this.holdForceScalar, System.Globalization.CultureInfo.InvariantCulture);
+            var middle = (display.rightHand.position + display.leftHand.position) * 0.5f;
+            var target = routine._targetFlickRotation_5__6;
+            float n = display.n, n2 = display.n2;
+            float headOffset = Convert.ToSingle(routine.__4__this.headOffset, System.Globalization.CultureInfo.InvariantCulture);
+            var (kp, ki, kd) = ReadGains(routine._velocityPIDController_5__3);
+            return new ModifierDrive(ModifierKind.Flick, ToNumerics(head.position), ToNumerics(middle), scalar / 1000f,
+                TargetRotation: new System.Numerics.Quaternion(target.x, target.y, target.z, target.w),
+                Reach: Finite(n), ReachOffset: Finite(n2), HeadOffset: FiniteOffset(headOffset), Kp: kp, Ki: ki, Kd: kd);
+        }
+        catch (Exception error)
+        {
+            WarnOnce("flick", error);
+            return null;
+        }
+    }
+
+    private static System.Numerics.Vector3 ToNumerics(UnityEngine.Vector3 value) => new(value.x, value.y, value.z);
 
     private static void ModifierStepPostfix(bool __result, StructureTelemetry.HudModifierStep? __state)
     {
