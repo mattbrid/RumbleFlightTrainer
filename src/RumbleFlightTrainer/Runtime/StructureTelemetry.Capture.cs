@@ -246,8 +246,8 @@ internal sealed partial class StructureTelemetry
             MotionAt(secondParticipant.BodyId, secondParticipant.Structure, now, observedFixedTime),
             "registration_prefix", now, firstLimited || secondLimited);
         var callbackPair = new ImpactColliderPair(
-            collision.Flipped ? pair.otherColliderInstanceID : pair.colliderInstanceID,
-            collision.Flipped ? pair.colliderInstanceID : pair.otherColliderInstanceID,
+            collision.Flipped ? ColliderId(pair.m_OtherColliderID) : ColliderId(pair.m_ColliderID),
+            collision.Flipped ? ColliderId(pair.m_ColliderID) : ColliderId(pair.m_OtherColliderID),
             AttachedBodyId(receiver), AttachedBodyId(other));
         session.CaptureImpact(Time.frameCount, new StructureImpactObservation(
             default, null, observedFixedTime, firstParticipant, secondParticipant, points, count,
@@ -291,7 +291,7 @@ internal sealed partial class StructureTelemetry
         double? observedFixedTime = Time.inFixedTimeStep ? Time.fixedTimeAsDouble : null;
         var pair = collision.m_Pair;
         var receiver = collision.Flipped ? pair.otherCollider : pair.collider;
-        int receiverId = collision.Flipped ? pair.otherColliderInstanceID : pair.colliderInstanceID;
+        int receiverId = collision.Flipped ? ColliderId(pair.m_OtherColliderID) : ColliderId(pair.m_ColliderID);
         int? bodyId = AttachedBodyId(receiver);
         int? surfaceBodyId = AttachedBodyId(surface);
         int surfaceId = surface.GetInstanceID();
@@ -315,8 +315,10 @@ internal sealed partial class StructureTelemetry
     {
         try
         {
-            // This installed build strips Collision.relativeVelocity. Preserve the native pair order here.
-            var velocity = ToVec3(collision.m_Header.m_RelativeVelocity);
+            // Collision.relativeVelocity fails unstripping and Unity 6000.6 removed m_RelativeVelocity.
+            // Keep the native pair order: first body minus second body, matching the old header vector.
+            var header = collision.m_Header;
+            var velocity = ToVec3(header.m_ThisBodyLinearVelocity - header.m_OtherBodyLinearVelocity);
             return Finite(velocity) ? velocity : null;
         }
         catch (Exception error)
@@ -334,6 +336,10 @@ internal sealed partial class StructureTelemetry
             return false;
         return null;
     }
+
+    // Unity 6000.6's ContactPair.colliderInstanceID calls EntityId -> int, which throws NotImplementedException.
+    // Object.GetInstanceID returns the low 32 bits of the raw EntityId, and this works for removed colliders too.
+    private static int ColliderId(EntityId entity) => unchecked((int)(entity.m_rawData & 0xFFFFFFFFUL));
 
     private static int? AttachedBodyId(Collider? collider)
     {

@@ -42,6 +42,7 @@ internal sealed partial class StructureTelemetry : IDisposable
     private bool nearbyFailed;
     private bool contactFailed;
     private bool disposed;
+    private ReleasedPredictor? releasedPredictor;
 
     private sealed class Tracked
     {
@@ -60,6 +61,15 @@ internal sealed partial class StructureTelemetry : IDisposable
         public bool CombatOnly { get; set; }
         public bool LocalModifierObserved { get; set; }
         public HudModifierForce? ModifierForce { get; set; }
+        public double? HeldObservedSeconds { get; set; }
+        public ModifierDrive? HoldDrive { get; set; }
+        // One entry per hold routine (one per hand). Both hands can hold an ungrounded structure at once and each applies its own force.
+        public Dictionary<IntPtr, (ModifierDrive Drive, double FixedTime, double Seconds)> HoldDrives { get; } = new();
+        public ModifierDrive? FlickDrive { get; set; }
+        public double HoldDriveFixedTime { get; set; }
+        public double FlickDriveFixedTime { get; set; }
+        public double HoldDriveSeconds { get; set; }
+        public double FlickDriveSeconds { get; set; }
         public (int Segment, int Timestamp, PlayerHitScore Score)? HitScore { get; set; }
         public bool Destroyed { get; set; }
         public long? DestructionTick { get; set; }
@@ -187,8 +197,8 @@ internal sealed partial class StructureTelemetry : IDisposable
         ContactPair pair = collision.m_Pair;
         bool flipped = collision.Flipped;
         var key = flipped
-            ? new ContactKey(pair.otherColliderInstanceID, pair.colliderInstanceID)
-            : new ContactKey(pair.colliderInstanceID, pair.otherColliderInstanceID);
+            ? new ContactKey(ColliderId(pair.m_OtherColliderID), ColliderId(pair.m_ColliderID))
+            : new ContactKey(ColliderId(pair.m_ColliderID), ColliderId(pair.m_OtherColliderID));
         if (phase == "exit")
         {
             if (contacts.Remove(key, out var endedPair))
@@ -398,7 +408,12 @@ internal sealed partial class StructureTelemetry : IDisposable
         ironBootsPreSolve = null;
         CloseContacts(null, "coordinate_segment_changed");
         foreach (var entry in tracked.Values)
+        {
             entry.ModifierForce = null;
+            entry.HeldObservedSeconds = null;
+            entry.HoldDrive = entry.FlickDrive = null;
+            entry.HoldDrives.Clear();
+        }
         nearby.Clear();
         sampledKeys.Clear();
         impulsesThisTick.Clear();
@@ -488,6 +503,8 @@ internal sealed partial class StructureTelemetry : IDisposable
         if (disposed)
             return;
         disposed = true;
+        releasedPredictor?.Dispose();
+        releasedPredictor = null;
         CloseContacts(null, "session_ended");
         Guard("combat_listener", ReleaseCombatSource);
         foreach (var key in tracked.Keys.ToArray())

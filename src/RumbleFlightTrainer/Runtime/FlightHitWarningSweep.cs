@@ -127,7 +127,7 @@ internal readonly record struct HitWarningDrive(Vector3 Acceleration, float Dura
 }
 
 internal readonly record struct HitWarningMotion(Vector3 Velocity, Vector3 Acceleration, Vector3 AngularVelocity,
-    float RotationRadius, HitWarningDrive Drive = default, HitWarningTurn Turn = default)
+    float RotationRadius, HitWarningDrive Drive = default, HitWarningTurn Turn = default, bool NoMovementInput = false)
 {
     public Vector3 Displacement(float seconds) => seconds * (Velocity + 0.5f * seconds * Acceleration) +
         Drive.Displacement(seconds) + Turn.Displacement(seconds);

@@ -23,7 +23,8 @@ internal sealed partial class StructureTelemetry
 
     public (IReadOnlyDictionary<StructureKey, List<HudNearbyCollider>> Geometry,
         IReadOnlyDictionary<StructureKey, HudStructureVelocity> Velocities, IReadOnlySet<StructureKey> HitWarnings)
-        ReadNearbyHudStructures(bool showVelocity, bool showNormal, bool showHitWarning, float hitWarningPullForce)
+        ReadNearbyHudStructures(bool showVelocity, bool showNormal, bool showHitWarning, float hitWarningPullForce, bool observeHeld = false,
+            double heldRetainSeconds = -1)
     {
         hudNearby.Clear();
         hudVelocities.Clear();
@@ -32,9 +33,9 @@ internal sealed partial class StructureTelemetry
         var playerVelocity = sampleVelocity ? body.linearVelocity : Vector3.zero;
         var capsule = showNormal ? controller.PlayerPhysics.pillBodyCollider : null;
         var origin = new HudBodyFrame(FlightContactPatches.Vector(ToVec3(center)), System.Numerics.Quaternion.Identity);
-        HudHitWarningContext? hitWarning = null;
-        bool warningContextRead = false;
-        ResetHudHitWarnings(showHitWarning);
+        ResetHudHitWarnings(showHitWarning, showHitWarning || observeHeld);
+        hudWarningPlayerCenter = center;
+        hudWarningPull = hitWarningPullForce;
 
         int count = hudOverlapFailed ? 0 : QueryHudColliders(center);
         for (int i = 0; i < count; i++)
@@ -82,6 +83,25 @@ internal sealed partial class StructureTelemetry
             }
         }
 
+        // A structure the player is holding or has just released is shown wherever it is, not only inside the proximity query.
+        if (heldRetainSeconds >= 0)
+        {
+            double now = session.ElapsedSeconds;
+            foreach (var entry in tracked.Values)
+            {
+                if (entry.CombatOnly || !IsActive(entry) || hudNearby.ContainsKey(entry.Key) ||
+                    returned.Contains(entry.Structure.GetInstanceID()) || IsCaged(entry.Structure) ||
+                    !FighterFlightPath.HeldRecently(now, entry.HeldObservedSeconds, heldRetainSeconds))
+                    continue;
+                var collider = entry.Structure.Collider;
+                if (!ColliderActive(collider))
+                    continue;
+                AddHudOutline(entry.Key, collider, origin);
+                if (sampleVelocity)
+                    AddHudVelocity(entry.Key, entry.Structure, center, playerVelocity, collider, capsule);
+            }
+        }
+
         // A live contact may still be displayed beyond the proximity query.
         if (sampleVelocity)
             foreach (var contact in contacts.Values)
@@ -107,12 +127,7 @@ internal sealed partial class StructureTelemetry
             if (!showHitWarning || hudTouchingKeys.Contains(key))
                 return;
 
-            if (!warningContextRead)
-            {
-                warningContextRead = true;
-                hitWarning = ReadHudHitWarningContext(center, hitWarningPullForce);
-            }
-            if (hitWarning is { } context)
+            if (EnsureHudWarningContext() is { } context)
                 AddHudHitWarning(key, structure, collider, context);
         }
     }

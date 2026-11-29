@@ -106,7 +106,8 @@ internal sealed record CombatVelocity(Vec3 Positional, Vec3 Angular);
 internal sealed record CombatMeasurement(CombatVelocity FirstStructure, CombatVelocity? SecondStructure = null,
     Vec3? CollisionPoint = null, CombatVelocity? PlayerPhysicsBody = null, CombatVelocity? PlayerVrBody = null);
 internal sealed record PlayerHitScore(float StructureSpeed, int StructureTier, float PlayerSpeed,
-    float? AngleDegrees, float? Multiplier, float Score, float? Threshold)
+    float? AngleDegrees, float? Multiplier, float Score, float? Threshold,
+    System.Numerics.Vector3? PlayerVelocity = null, System.Numerics.Vector3? StructureVelocity = null)
 {
     public static PlayerHitScore? Measure(System.Numerics.Vector3 playerVelocity, System.Numerics.Vector3 structureVelocity,
         int structureTier, float score, float? threshold)
@@ -127,7 +128,8 @@ internal sealed record PlayerHitScore(float StructureSpeed, int StructureTier, f
 
         // Recover the multiplier from the game's own result.
         float? multiplier = weightedSpeed == 0f ? (structureTier > 0 ? 0.5f : null) : score / weightedSpeed;
-        return new PlayerHitScore(structureSpeed, structureTier, playerSpeed, angle, multiplier, score, threshold);
+        return new PlayerHitScore(structureSpeed, structureTier, playerSpeed, angle, multiplier, score, threshold,
+            playerVelocity, structureVelocity);
     }
 }
 
