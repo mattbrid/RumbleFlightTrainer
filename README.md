@@ -2,6 +2,8 @@
 
 A flight training HUD for RUMBLE that shows nearby structures, contact points, push direction, predicted hits, and recent breaks. The HUD runs in the **Gym** and **Park**.
 
+Requires MelonLoader 0.7.3. RUMBLE 0.6 needs MelonLoader 0.7.3 with the [rumble-melonloader-compat](https://github.com/Faecous/rumble-melonloader-compat) patch kit installed. UIFramework is optional and provides the in-game settings menu; without it, edit `UserData/MelonPreferences.cfg`.
+
 ## Keybinds
 
 **F8** toggles the HUD for the current session.

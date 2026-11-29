@@ -13,7 +13,7 @@ namespace RumbleFlightTrainer;
 
 public sealed class TrainerMod : MelonMod
 {
-    internal const string Version = "1.2.0";
+    internal const string Version = "1.3.0";
     private const double StartupDelaySeconds = 3;
 
     private TrainerPreferences preferences = null!;
