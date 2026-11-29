@@ -5,17 +5,19 @@ namespace RumbleFlightTrainer;
 
 internal sealed partial class FlightHudView
 {
-    private const float OutlineThickness = 0.0006f;
-
     private HudLine Line(Transform parent, string name, Material material, float width, DrawOrder order,
-        params Vector3[] points)
+        params Vector3[] points) => Line(parent, name, material, width * physicsStyle.LineWidthScale,
+            physicsStyle.LineOutlineThicknessMeters, order, points);
+
+    private HudLine Line(Transform parent, string name, Material material, float width, float outlineThickness,
+        DrawOrder order, params Vector3[] points)
     {
         // Draw the black backing before the colored strokes at each existing HUD layer.
         int sortingOrder = (int)order * 2;
         var stroke = CreateLineRenderer(Child(parent, name), material, width, sortingOrder + 1);
         var outline = CreateLineRenderer(Child(stroke.transform, "Black outline"), lineOutline,
-            width + 2 * OutlineThickness, sortingOrder);
-        var line = new HudLine(stroke, outline, width) { PositionCount = points.Length };
+            width + 2 * outlineThickness, sortingOrder);
+        var line = new HudLine(stroke, outline, width, outlineThickness) { PositionCount = points.Length };
         for (int i = 0; i < points.Length; i++)
             line.SetPosition(i, points[i]);
         return line;
@@ -40,12 +42,15 @@ internal sealed partial class FlightHudView
         private readonly LineRenderer stroke;
         private readonly LineRenderer outline;
         private readonly float width;
+        private float outlineThickness;
 
-        public HudLine(LineRenderer stroke, LineRenderer outline, float width)
+        public HudLine(LineRenderer stroke, LineRenderer outline, float width, float outlineThickness)
         {
             this.stroke = stroke;
             this.outline = outline;
             this.width = width;
+            this.outlineThickness = outlineThickness;
+            outline.enabled = outlineThickness > 0;
         }
 
         public Transform Transform => stroke.transform;
@@ -54,7 +59,11 @@ internal sealed partial class FlightHudView
         public bool Enabled
         {
             get => stroke.enabled;
-            set => stroke.enabled = outline.enabled = value;
+            set
+            {
+                stroke.enabled = value;
+                outline.enabled = value && outlineThickness > 0;
+            }
         }
 
         public int PositionCount
@@ -75,6 +84,8 @@ internal sealed partial class FlightHudView
         public void SetOutline(Material material, float thickness)
         {
             outline.sharedMaterial = material;
+            outlineThickness = thickness;
+            outline.enabled = stroke.enabled && thickness > 0;
             // The solid line's width curve already contains its absolute width.
             outline.startWidth = outline.endWidth = width + 2 * thickness;
         }
@@ -85,7 +96,7 @@ internal sealed partial class FlightHudView
             stroke.widthCurve = curve;
             outline.widthCurve = curve;
             stroke.widthMultiplier = width;
-            outline.widthMultiplier = width + 2 * OutlineThickness;
+            outline.widthMultiplier = width + 2 * outlineThickness;
         }
     }
 }

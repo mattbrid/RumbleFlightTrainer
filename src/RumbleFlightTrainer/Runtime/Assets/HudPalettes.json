@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "palettes": [
+    {
+      "id": "neon",
+      "name": "Neon",
+      "warning": "#FF0000",
+      "colors": [
+        { "name": "Yellow", "hex": "#FFD300" },
+        { "name": "Acid Yellow", "hex": "#DEFF0A" },
+        { "name": "Lime", "hex": "#A1FF0A" },
+        { "name": "Mint", "hex": "#0AFF99" },
+        { "name": "Cyan", "hex": "#0AEFFF" },
+        { "name": "Blue", "hex": "#147DF5" },
+        { "name": "Violet", "hex": "#580AFF" }
+      ]
+    },
+    {
+      "id": "pastel",
+      "name": "Pastel",
+      "warning": "#FF0000",
+      "colors": [
+        { "name": "Cream", "hex": "#FBF8CC" },
+        { "name": "Lilac", "hex": "#CFBAF0" },
+        { "name": "Periwinkle", "hex": "#A3C4F3" },
+        { "name": "Sky", "hex": "#90DBF4" },
+        { "name": "Aqua", "hex": "#8EECF5" },
+        { "name": "Mint", "hex": "#98F5E1" },
+        { "name": "Pale Green", "hex": "#B9FBC0" }
+      ]
+    },
+    {
+      "id": "green",
+      "name": "Green",
+      "warning": "#FF0000",
+      "colors": [
+        { "name": "Bright Green", "hex": "#00FF00" },
+        { "name": "Jade", "hex": "#1CA152" },
+        { "name": "Emerald", "hex": "#008529" },
+        { "name": "Olive", "hex": "#607E37" },
+        { "name": "Forest", "hex": "#345530" }
+      ]
+    },
+    {
+      "id": "okabe-ito",
+      "name": "Okabe & Ito",
+      "warning": "#D55E00",
+      "colors": [
+        { "name": "Sky Blue", "hex": "#56B4E9" },
+        { "name": "Bluish Green", "hex": "#009E73" },
+        { "name": "Yellow", "hex": "#F0E442" },
+        { "name": "Blue", "hex": "#0072B2" },
+        { "name": "Reddish Purple", "hex": "#CC79A7" }
+      ]
+    }
+  ]
+}

@@ -5,17 +5,13 @@ namespace RumbleFlightTrainer;
 
 internal sealed partial class FlightHudView
 {
-    private static readonly Color AlignedAngle = new(0.62f, 1f, 0.81f);
-    private static readonly Color UnalignedAngle = new(1f, 0.62f, 0.48f);
-
     private IronBootsPanel? ironBootsPanel;
     private IronBootsApproach? shownIronBoots;
     private IronBootsDiagram? shownDiagram;
 
     private sealed record IronBootsPanel(GameObject Root, HudLine Box, HudLine Player, HudLine Foot,
         HudLine Velocity, HudLine Arrowhead, HudLine OriginRay, HudLine Origin,
-        HudLine Feet, HudLine Contact, HudLine Arc, TextMeshPro Angle, TextMeshPro LastContact,
-        Material Aligned, Material Unaligned);
+        HudLine Feet, HudLine Contact, HudLine Arc, TextMeshPro Angle, TextMeshPro LastContact);
 
     private void DrawIronBoots(Transform headset, Vector3 defaultHudPosition, System.Numerics.Vector3 offset, IronBootsDisplay? frame)
     {
@@ -66,13 +62,14 @@ internal sealed partial class FlightHudView
             panel.Arc.Enabled = diagram.Arc.Length > 0 && approach.Alignment.HasValue;
 
             bool aligned = approach.Alignment is { MeetsDownCutoff: true, MeetsOriginCutoff: true };
-            panel.Arc.Material = aligned ? panel.Aligned : panel.Unaligned;
-            panel.Angle.color = Color.Lerp(aligned ? AlignedAngle : UnalignedAngle, Color.white, 0.30f);
+            var alignmentColor = aligned ? hitbox : hitWarningOutline;
+            panel.Arc.Material = alignmentColor;
+            panel.Angle.color = Color.Lerp(alignmentColor.color, Color.white, 0.30f);
             panel.Angle.text = approach.Alignment is { } alignment
                 ? FormattableString.Invariant($"{alignment.AngleDegrees:F0} deg") : string.Empty;
             panel.Angle.transform.localPosition = DiagramPoint(diagram.AngleLabel) + Vector3.back * 0.004f;
 
-            int fallback = (int)(unchecked((uint)approach.Structure.PoolGeneration) % StructureColors.Length);
+            int fallback = (int)(unchecked((uint)approach.Structure.PoolGeneration) % structureMaterials.Length);
             var color = structureColors.TryGetValue(approach.Structure, out int index)
                 ? structureMaterials[index] : structureMaterials[fallback];
             panel.Box.Material = color;
@@ -90,28 +87,32 @@ internal sealed partial class FlightHudView
     {
         var panel = Child(anchor, "Iron Boots diagram");
         var transform = panel.transform;
-        var box = Line(transform, "Box cross-section", hitbox, 0.0016f, DrawOrder.Wireframe);
+        var box = DiagramLine("Box cross-section", hitbox, 0.0016f, DrawOrder.Wireframe);
         box.Loop = true;
-        var player = Line(transform, "Player profile", hitbox, 0.0018f, DrawOrder.Wireframe);
+        var player = DiagramLine("Player profile", hitbox, 0.0018f, DrawOrder.Wireframe);
         player.Loop = true;
-        var foot = Line(transform, "Foot collider section", hitbox, 0.0014f, DrawOrder.Wireframe);
+        var foot = DiagramLine("Foot collider section", hitbox, 0.0014f, DrawOrder.Wireframe);
         foot.Loop = true;
-        var velocity = Line(transform, "VR velocity", hitbox, 0.0022f, DrawOrder.StructurePush, Vector3.zero, Vector3.one);
-        var arrowhead = Line(transform, "Velocity arrowhead", hitbox, 0.0022f, DrawOrder.StructurePush);
-        var ray = Line(transform, "Ray to structure origin", hitbox, 0.0022f, DrawOrder.StructurePush, Vector3.zero, Vector3.one);
-        var origin = Line(transform, "Structure origin", hitbox, 0.0055f, DrawOrder.LiveRim, Vector3.zero, Vector3.one);
-        var feet = Line(transform, "Feet", hitbox, 0.0055f, DrawOrder.LiveRim, Vector3.zero, Vector3.one);
-        var contact = Line(transform, "Contact on box surface", hitbox, 0.0012f, DrawOrder.LiveRim, Arc(0.006f, 24));
-        var aligned = ColorMaterial(hitbox.shader, AlignedAngle);
-        var unaligned = ColorMaterial(hitbox.shader, UnalignedAngle);
-        var arc = Line(transform, "Approach angle arc", aligned, 0.0018f, DrawOrder.LiveFace);
+        var velocity = DiagramLine("VR velocity", hitbox, 0.0022f, DrawOrder.StructurePush, Vector3.zero, Vector3.one);
+        var arrowhead = DiagramLine("Velocity arrowhead", hitbox, 0.0022f, DrawOrder.StructurePush);
+        var ray = DiagramLine("Ray to structure origin", hitbox, 0.0022f, DrawOrder.StructurePush, Vector3.zero, Vector3.one);
+        var origin = DiagramLine("Structure origin", hitbox, 0.0055f, DrawOrder.LiveRim, Vector3.zero, Vector3.one);
+        var feet = DiagramLine("Feet", hitbox, 0.0055f, DrawOrder.LiveRim, Vector3.zero, Vector3.one);
+        var contact = DiagramLine("Contact on box surface", hitbox, 0.0012f, DrawOrder.LiveRim, Arc(0.006f, 24));
+        var arc = DiagramLine("Approach angle arc", hitbox, 0.0018f, DrawOrder.LiveFace);
 
-        var angle = CreateHudLabel(transform, "Approach angle", new Vector2(8f, 4f), TextAlignmentOptions.Center);
-        var last = CreateHudLabel(transform, "Last contact", new Vector2(28f, 4f), TextAlignmentOptions.Center);
+        var angle = CreateHudLabel(transform, "Approach angle", new Vector2(8f, 4f), TextAlignmentOptions.Center,
+            ironBootsStyle.TextFontSize, ironBootsStyle.TextOutlineWidth);
+        var last = CreateHudLabel(transform, "Last contact", new Vector2(28f, 4f), TextAlignmentOptions.Center,
+            ironBootsStyle.TextFontSize, ironBootsStyle.TextOutlineWidth);
         last.transform.localPosition = new Vector3(0, 0.095f, -0.004f);
         last.gameObject.SetActive(false);
         return new IronBootsPanel(panel, box, player, foot, velocity, arrowhead, ray, origin, feet, contact, arc,
-            angle, last, aligned, unaligned);
+            angle, last);
+
+        HudLine DiagramLine(string name, Material material, float width, DrawOrder order,
+            params Vector3[] points) => Line(transform, name, material, width * ironBootsStyle.LineWidthScale,
+                ironBootsStyle.LineOutlineThicknessMeters, order, points);
     }
 
     private static void SetDiagramPath(HudLine line, System.Numerics.Vector2[] points)
