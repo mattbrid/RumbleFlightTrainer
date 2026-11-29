@@ -7,6 +7,8 @@ internal sealed record HudLossMark(HudPairGeometry[] Contacts, HudLossKind Kind,
 internal sealed record HudBreak(StructureKey Key, string? Name, BreakAnalysis? Analysis, double TimeSeconds)
 {
     public HudPlayerBreakContact? PlayerContact => Analysis?.PlayerContact;
+    // The two velocities the game's hit score used, when this break was a player hit.
+    public PlayerHitScore? HitScore => Analysis?.Match?.HitScore;
 }
 internal sealed record HudPlayerBreakContact(HudContactPlacement? Placement, HudContactPatch? Patch, Vector3 CenterWorld,
     Vector3? RelativeVelocityWorld, float? NormalMetersPerSecond, bool LinearEstimate, bool EstimatedContact = false,
@@ -59,6 +61,8 @@ internal sealed record FlightHudFrame(
     int TouchingCount, int MeasuredCount, bool PartialImpulse, bool ObserverAvailable, long? GeometryTick,
     HudBreak[] Breaks, Vector3 CombinedImpulseWorld, Vector3 GravityImpulseWorld)
 {
+    public HudMotionSample? Motion { get; init; }
+
     public HudBreak? RecentBreak => Breaks.LastOrDefault(broken => broken.PlayerContact is not null) ?? Breaks.LastOrDefault();
 
     public string? Outcome
@@ -124,7 +128,8 @@ internal sealed class FlightHudState
     internal const float DefaultContactHoldSeconds = 5f;
 
     private readonly int physicsBodyId;
-    private readonly double contactHoldSeconds;
+    private double contactHoldSeconds;
+    private HudInstrumentInputs instrumentInputs;
     private readonly Dictionary<StructureKey, Structure> structures = new();
     private readonly Dictionary<ContactKey, StructureKey> activePairs = new();
     private readonly Dictionary<int, int> endedGenerations = new();
@@ -132,16 +137,39 @@ internal sealed class FlightHudState
     private readonly List<HudBreak> breaks = new();
     private readonly Queue<(long Tick, Vector3 World)> gravityImpulses = new(ImpulseWindowTicks);
     private PhysicsSample? step;
+    private int? instrumentHeadsetId;
+    private HudMotionSample? instrumentMotion;
     private Quaternion bodyYaw = Quaternion.Identity;
     private int? segment;
     private int touchingCount;
     private bool observerAvailable = true;
 
-    public FlightHudState(int physicsBodyId, double contactHoldSeconds = DefaultContactHoldSeconds)
+    public FlightHudState(int physicsBodyId, double contactHoldSeconds = DefaultContactHoldSeconds,
+        HudInstrumentInputs instrumentInputs = HudInstrumentInputs.None)
     {
         this.physicsBodyId = physicsBodyId;
+        ApplySettings(contactHoldSeconds, instrumentInputs);
+    }
+
+    public void ApplySettings(double contactHoldSeconds, HudInstrumentInputs instrumentInputs)
+    {
         this.contactHoldSeconds = double.IsFinite(contactHoldSeconds) && contactHoldSeconds >= 0
             ? contactHoldSeconds : DefaultContactHoldSeconds;
+        if (this.instrumentInputs != instrumentInputs)
+        {
+            instrumentMotion = null;
+            instrumentHeadsetId = null;
+        }
+        this.instrumentInputs = instrumentInputs;
+    }
+
+    public bool ObserveInstrumentHeadset(int? instanceId)
+    {
+        if (instrumentHeadsetId == instanceId)
+            return false;
+        instrumentHeadsetId = instanceId;
+        instrumentMotion = null;
+        return true;
     }
 
     private sealed class Structure
@@ -171,6 +199,9 @@ internal sealed class FlightHudState
             case PhysicsSample sample:
                 ObserveGravity(sample);
                 step = sample;
+                if ((instrumentInputs & HudInstrumentInputs.PlayerMotion) != 0 && instrumentHeadsetId.HasValue)
+                    instrumentMotion = new HudMotionSample(sample.Tick, sample.Stamp, sample.Physics.BodyWorldPose,
+                        sample.Physics.LinearVelocityWorld);
                 bodyYaw = FlightContactPatches.Yaw(sample.Physics.BodyWorldPose.Rotation) ?? Quaternion.Identity;
                 observerAvailable = sample.StructureTelemetry?.ContactObserverAvailable == true;
                 measuredTicks.RemoveWhere(impulse => impulse.Tick <= sample.Tick - ImpulseWindowTicks);
@@ -259,7 +290,10 @@ internal sealed class FlightHudState
 
         return new FlightHudFrame(bodyYaw, rawContact / ImpulseWindowTicks, result.ToArray(),
             touchingCount, measuredCount, partial, observerAvailable, geometryTick, breaks.ToArray(),
-            (adjustedContact + airborneGravity) / ImpulseWindowTicks, airborneGravity / ImpulseWindowTicks);
+            (adjustedContact + airborneGravity) / ImpulseWindowTicks, airborneGravity / ImpulseWindowTicks)
+        {
+            Motion = instrumentMotion is { } motion && motion.IsFresh(now) ? motion : null
+        };
     }
 
     private void ObserveGravity(PhysicsSample sample)
@@ -282,6 +316,7 @@ internal sealed class FlightHudState
         measuredTicks.Clear();
         gravityImpulses.Clear();
         step = null;
+        instrumentMotion = null;
         bodyYaw = Quaternion.Identity;
         touchingCount = 0;
         breaks.Clear();

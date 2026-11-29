@@ -5,7 +5,6 @@ namespace RumbleFlightTrainer;
 internal sealed partial class FlightHudView
 {
     private const int CapsuleCapSteps = 16;
-    private const float HitWarningOutlineThickness = 0.0012f;
 
     private readonly List<BoxWidget> boxes = new();
     private readonly List<MeshWidget> meshes = new();
@@ -199,7 +198,7 @@ internal sealed partial class FlightHudView
     {
         if (index == boxes.Count)
         {
-            var root = Child(anchor, "Structure box").transform;
+            var root = Child(physicsRoot, "Structure box").transform;
             var lines = new HudLine[FlightBoxPreview.Edges.Length];
             for (int i = 0; i < lines.Length; i++)
             {
@@ -240,7 +239,7 @@ internal sealed partial class FlightHudView
     {
         if (index == playerColliders.Count)
         {
-            var root = Child(anchor, "Player collider").transform;
+            var root = Child(physicsRoot, "Player collider").transform;
             var front = Line(root, "Collider profile", hitbox, 0.0017f, DrawOrder.Wireframe);
             var side = Line(root, "Collider depth", hitbox, 0.0011f, DrawOrder.Wireframe);
             front.PositionCount = side.PositionCount = 2 * (CapsuleCapSteps + 1) + 1;
@@ -280,7 +279,7 @@ internal sealed partial class FlightHudView
         bool hitWarning)
     {
         if (index == meshes.Count)
-            meshes.Add(new MeshWidget(Child(anchor, "Structure mesh").transform));
+            meshes.Add(new MeshWidget(Child(physicsRoot, "Structure mesh").transform));
 
         var widget = meshes[index];
         widget.Root.localPosition = rotation * ToUnity(placement.Offset(mesh.Center));
@@ -337,7 +336,7 @@ internal sealed partial class FlightHudView
 
     private void SetStructureOutline(HudLine line, bool hitWarning) =>
         line.SetOutline(hitWarning ? hitWarningOutline : lineOutline,
-            hitWarning ? HitWarningOutlineThickness : OutlineThickness);
+            hitWarning ? physicsStyle.HitWarningOutlineThicknessMeters : physicsStyle.LineOutlineThicknessMeters);
 
     private static (System.Numerics.Vector3 Start, System.Numerics.Vector3 End) PatchSpan(ContactGeometry[] points)
     {

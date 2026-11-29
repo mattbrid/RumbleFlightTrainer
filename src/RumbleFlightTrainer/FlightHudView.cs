@@ -14,18 +14,15 @@ internal sealed partial class FlightHudView : IDisposable
     private const int LossDashes = 6;
     private const float InactiveWireframeBrightness = 0.9f;
 
-    private static readonly Color[] StructureColors =
-    {
-        new(1f, 0.72f, 0.38f), new(0.48f, 0.77f, 1f), new(1f, 0.58f, 0.81f),
-        new(0.87f, 0.95f, 0.50f), new(0.79f, 0.67f, 1f), new(1f, 0.61f, 0.55f),
-        new(0.47f, 0.95f, 0.92f)
-    };
     private static readonly Color StatusTextColor = Color.white;
     private static readonly Color OutcomeTextColor = new(1f, 0.84f, 0.62f);
 
     private readonly GameObject root = new("Flight Trainer HUD");
     private readonly List<Material> materials = new();
     private readonly Transform anchor;
+    private readonly Transform physicsRoot;
+    private readonly bool showPhysicsHud;
+    private readonly Transform instrumentAnchor;
     private readonly Material lineOutline;
     private readonly Material hitWarningOutline;
     private readonly Material hitbox;
@@ -37,18 +34,22 @@ internal sealed partial class FlightHudView : IDisposable
     private readonly Arrow? gravityArrow;
     private readonly Arrow[] branches = Array.Empty<Arrow>();
     private readonly List<Arrow> velocityArrows = new();
+    private readonly List<Arrow> breakVelocityArrows = new();
     private readonly bool perStructureImpulseAtContact;
     private readonly bool showStructureVelocity;
+    private readonly Arrow? playerVelocityArrow;
     private readonly bool showNormalSpeed;
     private readonly bool showVelocityOnBreak;
     private readonly bool showNormalSpeedOnBreak;
     private readonly List<Marker> liveMarkers = new();
     private readonly List<Marker> lossMarkers = new();
     private readonly TextMeshPro status;
+    private readonly HudPanelStyle physicsStyle;
+    private readonly HudPanelStyle ironBootsStyle;
     private Quaternion viewYaw = Quaternion.identity;
     private bool hasViewYaw;
 
-    private enum DrawOrder { Wireframe, StructureVelocity, StructureNormalSpeed, NetPush, StructurePush, LossFace, LossRim, LiveFace, LiveRim, Text }
+    private enum DrawOrder { Wireframe, StructureVelocity, StructureNormalSpeed, NetPush, StructurePush, LossFace, LossRim, LiveFace, LiveRim, InstrumentLines, Text }
 
     private sealed record Arrow(Transform Root, HudLine Shaft, HudLine Head, HudLine? Badge);
 
@@ -57,35 +58,58 @@ internal sealed partial class FlightHudView : IDisposable
         HudLine Face, HudLine Span);
 
     public FlightHudView(bool showPerStructureImpulse, bool perStructureImpulseAtContact, bool showStructureVelocity,
-        bool showNormalSpeed, bool showVelocityOnBreak, bool showNormalSpeedOnBreak)
+        bool showNormalSpeed, bool showVelocityOnBreak, bool showNormalSpeedOnBreak, bool showPlayerVelocity,
+        HudInstrumentSettings instruments, bool showPhysicsHud,
+        HudPanelStyle physicsStyle, HudPanelStyle ironBootsStyle, HudPaletteColors palette)
     {
         this.perStructureImpulseAtContact = perStructureImpulseAtContact;
         this.showStructureVelocity = showStructureVelocity;
         this.showNormalSpeed = showNormalSpeed;
         this.showVelocityOnBreak = showVelocityOnBreak;
         this.showNormalSpeedOnBreak = showNormalSpeedOnBreak;
+        this.physicsStyle = physicsStyle;
+        this.ironBootsStyle = ironBootsStyle;
+        speedTapeStyle = instruments.SpeedTape;
+        speedTapeOffset = HudInstrumentCatalog.Speed.PanelPosition(instruments.Get(HudInstrumentCatalog.Speed));
+        climbRateStyle = instruments.ClimbRate;
+        climbRateOffset = HudInstrumentCatalog.ClimbRate.PanelPosition(instruments.Get(HudInstrumentCatalog.ClimbRate));
+        xzLocationStyle = instruments.XzLocation;
+        xzLocationOffset = HudInstrumentCatalog.XzLocation.PanelPosition(instruments.Get(HudInstrumentCatalog.XzLocation));
+        showHeadingTape = instruments.Get(HudInstrumentCatalog.Heading).Enabled;
+        headingStyle = instruments.Heading;
+        this.showPhysicsHud = showPhysicsHud;
+        flightPathStyle = instruments.FlightPath;
+        // Paths, projections and held circles draw inside the physics HUD only while it is on, whatever InPhysicsHud says.
+        heldStyle = instruments.Held with { InPhysicsHud = instruments.Held.InPhysicsHud && showPhysicsHud };
+        // The reticle and the path features are independent: each draws when its own setting is on.
+        showFlightPath = flightPathStyle.ShowReticle || flightPathStyle.ShowPredictedPath || flightPathStyle.ShowProjections;
+        showHeld = heldStyle.Show;
         try
         {
-            anchor = root.transform;
+            anchor = Child(root.transform, "Physics HUD").transform;
+            // Everything of the physics HUD hangs under this transform, so the HUD turns off as one. The Iron Boots diagram stays on the anchor.
+            physicsRoot = Child(anchor, "Physics HUD contents").transform;
+            instrumentAnchor = Child(root.transform, "Instruments").transform;
             root.SetActive(false);
             Shader shader = Shader.Find("Hidden/Internal-Colored");
             if (shader == null)
                 throw new InvalidOperationException("The HUD line overlay shader was not available.");
 
             lineOutline = ColorMaterial(shader, Color.black);
-            hitWarningOutline = ColorMaterial(shader, new Color(1f, 0.16f, 0.13f));
-            hitbox = ColorMaterial(shader, new Color(0.71f, 0.84f, 0.84f));
-            structureMaterials = StructureColors.Select(color => ColorMaterial(shader, color)).ToArray();
-            dimStructureMaterials = StructureColors.Select(color =>
-                ColorMaterial(shader, Color.Lerp(Color.black, color, InactiveWireframeBrightness))).ToArray();
+            hitWarningOutline = ColorMaterial(shader, ToColor(palette.Warning));
+            hitbox = ColorMaterial(shader, ToColor(palette.Player));
+            structureMaterials = palette.Structures.Select(color => ColorMaterial(shader, ToColor(color))).ToArray();
+            dimStructureMaterials = palette.Structures.Select(color =>
+                ColorMaterial(shader, Color.Lerp(Color.black, ToColor(color), InactiveWireframeBrightness))).ToArray();
 
-            var push = ColorMaterial(shader, new Color(0.62f, 1f, 0.81f));
-            totalArrow = CreateArrow(anchor, "Net impulse", push, 0.0045f, DrawOrder.NetPush);
+            totalArrow = CreateArrow(physicsRoot, "Net impulse", hitbox, 0.0045f, DrawOrder.NetPush);
+            if (showPlayerVelocity)
+                playerVelocityArrow = CreateArrow(physicsRoot, "Player velocity", hitbox, 0.002f, DrawOrder.StructureVelocity);
             if (showPerStructureImpulse)
             {
                 var gravity = ColorMaterial(shader, new Color(0.82f, 0.84f, 0.95f));
-                gravityArrow = CreateArrow(anchor, "Gravity impulse", gravity, 0.002f, DrawOrder.StructurePush);
-                var branchRoot = Child(anchor, "Structure pushes").transform;
+                gravityArrow = CreateArrow(physicsRoot, "Gravity impulse", gravity, 0.002f, DrawOrder.StructurePush);
+                var branchRoot = Child(physicsRoot, "Structure pushes").transform;
                 branches = new Arrow[LiveBranchLimit];
                 for (int i = 0; i < branches.Length; i++)
                     branches[i] = CreateArrow(branchRoot, $"Branch {i + 1}", structureMaterials[0], 0.002f,
@@ -93,8 +117,10 @@ internal sealed partial class FlightHudView : IDisposable
             }
 
             root.SetActive(true);
-            status = CreateHudLabel(anchor, "Contact status", new Vector2(32f, 8f), TextAlignmentOptions.Top);
+            status = CreateHudLabel(physicsRoot, "Contact status", new Vector2(32f, 8f), TextAlignmentOptions.Top,
+                physicsStyle.TextFontSize, physicsStyle.TextOutlineWidth);
             status.transform.localPosition = new Vector3(0, -0.195f, -0.003f);
+            physicsRoot.gameObject.SetActive(showPhysicsHud);
             root.SetActive(false);
         }
         catch
@@ -108,7 +134,11 @@ internal sealed partial class FlightHudView : IDisposable
 
     public void Draw(Transform headset, FlightHudFrame frame, HudNearbyCollider? playerReference,
         System.Numerics.Vector3 offset, System.Numerics.Vector3 ironBootsOffset, IronBootsDisplay? ironBoots,
-        IReadOnlyDictionary<StructureKey, HudStructureVelocity>? velocities, IReadOnlySet<StructureKey>? hitWarnings)
+        IReadOnlyDictionary<StructureKey, HudStructureVelocity>? velocities, IReadOnlySet<StructureKey>? hitWarnings,
+        IReadOnlyList<HudHeldStructure>? held = null, Vector3? playerCenter = null,
+        HitWarningMotion? playerPath = null, IPathWorld? pathWorld = null,
+        Action<IReadOnlyList<HudHeldStructure>, PathOutputs, float>? predictedHits = null,
+        Func<HudHeldStructure, PathOutputs, int, float, float?>? impactFinder = null)
     {
         Vector3 forward = headset.forward;
         var horizontal = new Vector3(forward.x, 0, forward.z);
@@ -127,24 +157,70 @@ internal sealed partial class FlightHudView : IDisposable
         Vector3 defaultHudPosition = headset.position + forward * 0.84f - headset.up * 0.23f;
         Vector3 position = defaultHudPosition + headset.right * offset.X + headset.up * offset.Y + forward * offset.Z;
         anchor.SetPositionAndRotation(position, viewYaw);
+        instrumentAnchor.SetPositionAndRotation(defaultHudPosition, headset.rotation);
         Quaternion worldToView = Quaternion.Inverse(viewYaw);
         Quaternion bodyToView = worldToView * ToUnity(frame.BodyYaw);
-        AssignStructureColors(frame.Structures, frame.Breaks);
-        DrawStructureVelocities(frame, velocities, worldToView, bodyToView);
-        DrawNormalSpeedArrows(frame, velocities, worldToView, bodyToView);
+        AssignStructureColors(frame.Structures, frame.Breaks, showHeld || showFlightPath && flightPathStyle.ShowProjections ? held : null);
+        if (showPhysicsHud)
+        {
+            DrawStructureVelocities(frame, velocities, worldToView, bodyToView);
+            DrawNormalSpeedArrows(frame, velocities, worldToView, bodyToView);
+        }
 
-        var (missingLocation, capsuleCenter) = DrawContactGeometry(frame, worldToView, bodyToView, playerReference, hitWarnings);
-        DrawImpulses(frame, worldToView, capsuleCenter);
-        DrawBreakOutlines(frame.Breaks, bodyToView);
-        var outcome = frame.Outcome;
+        // The scene and the hit warning that reads it come first: the contact geometry below colours structures by the warning set.
+        ComputeScene(held, playerCenter, playerPath, pathWorld, impactFinder);
+        TestPredictedHits(held, playerCenter, playerPath, pathWorld, predictedHits);
+        if (showPhysicsHud)
+        {
+            var (missingLocation, capsuleCenter) = DrawContactGeometry(frame, worldToView, bodyToView, playerReference, hitWarnings);
+            DrawImpulses(frame, worldToView, capsuleCenter);
+            DrawPlayerVelocity(frame.Motion, worldToView, capsuleCenter);
+            DrawBreakOutlines(frame.Breaks, bodyToView);
+            var outcome = frame.Outcome;
 
-        var message = Status(frame, outcome, missingLocation);
-        if (status.text != message)
-            status.text = message;
-        status.color = outcome is not null ? OutcomeTextColor : StatusTextColor;
+            var message = Status(frame, outcome, missingLocation);
+            if (status.text != message)
+                status.text = message;
+            status.color = outcome is not null ? OutcomeTextColor : StatusTextColor;
+        }
         if (!root.activeSelf)
             root.SetActive(true);
+        if (speedTapeOffset is { } speedOffset)
+            DrawSpeedTape(speedOffset, frame.Motion?.SpeedMetersPerSecond);
+        if (climbRateOffset is { } climbOffset)
+            DrawClimbRate(climbOffset, frame.Motion?.ClimbMetersPerSecond);
+        if (xzLocationOffset is { } locationOffset)
+            DrawXzLocation(locationOffset, frame.Motion?.WorldLocationMeters ?? default);
+        if (showHeadingTape || headingStyle.ShowCompassLabels)
+            DrawHeading(headset, forward);
+        if (showFlightPath || showHeld || sceneImpacts.Count > 0)
+            DrawProjections(playerCenter, showFlightPath && flightPathStyle.ShowProjections);
+        if (showFlightPath)
+            DrawFlightPath(headset, frame.Motion, playerCenter, playerPath);
+        if (showHeld)
+            DrawHeldStructures(headset, held, playerCenter);
         DrawIronBoots(headset, defaultHudPosition, ironBootsOffset, ironBoots);
+    }
+
+    private void DrawPlayerVelocity(HudMotionSample? motion, Quaternion worldToView, Vector3? capsuleCenter)
+    {
+        if (playerVelocityArrow is not { } arrow)
+            return;
+
+        // Same length scale as the structure velocity arrows. It starts at the capsule, or the HUD origin without one.
+        var (x, y, z) = motion?.LinearVelocityWorld ?? default;
+        Vector3 velocity = worldToView * new Vector3(x, y, z);
+        float speed = velocity.magnitude;
+        bool visible = motion is not null && float.IsFinite(speed) && speed >= MinimumArrowSpeed;
+        arrow.Shaft.Enabled = visible;
+        arrow.Head.Enabled = visible;
+        if (!visible)
+            return;
+
+        float length = Mathf.Clamp(speed * VelocityArrowSeconds * HudContactPlacement.Scale, 0.008f, 0.14f);
+        float headLength = Mathf.Min(length * 0.45f, 0.014f);
+        arrow.Root.localPosition = capsuleCenter.GetValueOrDefault();
+        SetArrowDirection(arrow, velocity / speed, length, headLength, headLength * 0.55f);
     }
 
     private void DrawImpulses(FlightHudFrame frame, Quaternion worldToView, Vector3? capsuleCenter)
@@ -179,16 +255,20 @@ internal sealed partial class FlightHudView : IDisposable
         }
     }
 
-    private void AssignStructureColors(HudStructureFrame[] structures, HudBreak[] breaks)
+    private void AssignStructureColors(HudStructureFrame[] structures, HudBreak[] breaks,
+        IReadOnlyList<HudHeldStructure>? held)
     {
         displayedStructures.Clear();
+        if (held is not null)
+            foreach (var item in held)
+                displayedStructures.Add(item.Key);
         foreach (var structure in structures)
             displayedStructures.Add(structure.Key);
         foreach (var broken in breaks)
             if (broken.PlayerContact?.Placement is not null)
                 displayedStructures.Add(broken.Key);
 
-        Span<int> usage = stackalloc int[StructureColors.Length];
+        Span<int> usage = stackalloc int[structureMaterials.Length];
         usage.Clear();
         foreach (var (key, color) in structureColors)
         {
@@ -205,7 +285,7 @@ internal sealed partial class FlightHudView : IDisposable
                 continue;
 
             uint generation = unchecked((uint)key.PoolGeneration);
-            int color = (int)(generation % StructureColors.Length);
+            int color = (int)(generation % usage.Length);
             for (int i = 0; i < usage.Length && usage[color] != 0; i++)
                 if (usage[i] < usage[color])
                     color = i;
@@ -238,13 +318,66 @@ internal sealed partial class FlightHudView : IDisposable
                     DrawVelocityArrow(structure.Key, sample.CenterOffset, sample.RelativeVelocity, worldToView, ref used);
             }
         }
+        // A retained break shows the two velocities the game's hit score used, as dashed arrows: the structure's from the structure in its
+        // own color and yours from the player's collider in the player color. A break without a score (not a player hit) shows the relative velocity instead.
+        int usedBreak = 0;
         if (showVelocityOnBreak)
             foreach (var broken in frame.Breaks)
-                if (broken.PlayerContact is { Placement: { } placement, RelativeVelocityWorld: { } velocity } impact)
-                    DrawVelocityArrow(broken.Key, ToUnity(placement.Offset(impact.CenterWorld)), ToUnity(velocity),
-                        LossRotation(placement, bodyToView), ref used);
+            {
+                if (broken.PlayerContact is not { Placement: { } placement, RelativeVelocityWorld: { } relative } impact)
+                    continue;
+                var rotation = LossRotation(placement, bodyToView);
+                var origin = rotation * ToUnity(placement.Offset(impact.CenterWorld));
+                if (broken.HitScore is { PlayerVelocity: { } player, StructureVelocity: { } structure })
+                {
+                    DrawBreakVelocity(StructureMaterial(broken.Key), origin, rotation * ToUnity(structure), ref usedBreak);
+                    // Yours starts on the player's collider (its center), not on the structure.
+                    var playerOrigin = placement.Player is { } capsule ? rotation * ToUnity(placement.Offset(capsule.Center)) : origin;
+                    DrawBreakVelocity(hitbox, playerOrigin, rotation * ToUnity(player), ref usedBreak);
+                }
+                else
+                    DrawBreakVelocity(StructureMaterial(broken.Key), origin, rotation * ToUnity(relative), ref usedBreak);
+            }
 
         HideUnused(velocityArrows, used);
+        HideUnused(breakVelocityArrows, usedBreak);
+    }
+
+    private void DrawBreakVelocity(Material color, Vector3 position, Vector3 velocity, ref int used)
+    {
+        float speed = velocity.magnitude;
+        if (!float.IsFinite(speed) || speed < MinimumArrowSpeed)
+            return;
+
+        if (used == breakVelocityArrows.Count)
+        {
+            var created = CreateArrow(physicsRoot, "Break velocity", color, 0.002f, DrawOrder.StructureVelocity);
+            created.Shaft.CapVertices = 0;
+            breakVelocityArrows.Add(created);
+        }
+        var arrow = breakVelocityArrows[used++];
+        arrow.Root.localPosition = position;
+        arrow.Shaft.Material = color;
+        arrow.Head.Material = color;
+        float length = Mathf.Clamp(speed * VelocityArrowSeconds * HudContactPlacement.Scale, 0.008f, 0.14f);
+        var direction = velocity / speed;
+        float headLength = Mathf.Min(length * 0.45f, 0.014f);
+        SetArrowDirection(arrow, direction, length, headLength, headLength * 0.55f);
+
+        // The shaft is cut into dashes the way the broken structure's outline is: a vertex at every dash and gap boundary.
+        int intervals = 4 * Mathf.Clamp(Mathf.CeilToInt(length / 0.012f), 1, 12);
+        arrow.Shaft.PositionCount = intervals + 1;
+        for (int i = 0; i <= intervals; i++)
+            arrow.Shaft.SetPosition(i, direction * (length * i / intervals));
+        if (!breakDashCurves.TryGetValue(intervals, out var curve))
+        {
+            var keys = new Keyframe[intervals + 1];
+            for (int i = 0; i <= intervals; i++)
+                keys[i] = new Keyframe((float)i / intervals, i % 4 is 1 or 2 ? 1f : 0f);
+            breakDashCurves[intervals] = curve = new AnimationCurve(keys);
+        }
+        arrow.Shaft.SetWidthCurve(curve);
+        arrow.Root.gameObject.SetActive(true);
     }
 
     private void DrawVelocityArrow(StructureKey key, Vector3 offset, Vector3 velocity, Quaternion rotation, ref int used)
@@ -264,7 +397,7 @@ internal sealed partial class FlightHudView : IDisposable
         if (used == pool.Count)
         {
             bool normalSpeed = order == DrawOrder.StructureNormalSpeed;
-            pool.Add(CreateArrow(anchor, normalSpeed ? "Normal speed" : "Relative velocity", color,
+            pool.Add(CreateArrow(physicsRoot, normalSpeed ? "Normal speed" : "Relative velocity", color,
                 normalSpeed ? 0.0025f : 0.002f, order));
         }
         var arrow = pool[used++];
@@ -324,7 +457,7 @@ internal sealed partial class FlightHudView : IDisposable
         if (index < pool.Count)
             return pool[index];
 
-        var marker = Child(anchor, lost ? "Lost contact" : "Live contact");
+        var marker = Child(physicsRoot, lost ? "Lost contact" : "Live contact");
         float radius = lost ? 0.017f : 0.010f;
         int segments = lost ? 72 : 24;
         var circle = Arc(radius, segments);

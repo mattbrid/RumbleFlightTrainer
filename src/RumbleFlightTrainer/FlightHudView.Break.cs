@@ -21,7 +21,7 @@ internal sealed partial class FlightHudView
             if (broken.PlayerContact is not { Placement: { } placement } contact || placement is { Box: null, Mesh: null })
                 continue;
             if (used == breakOutlines.Count)
-                breakOutlines.Add(new BreakOutline(Child(anchor, "Broken structure outline").transform));
+                breakOutlines.Add(new BreakOutline(Child(physicsRoot, "Broken structure outline").transform));
             DrawBreakOutline(breakOutlines[used++], contact, placement, StructureMaterial(broken.Key), bodyToView);
         }
         for (int i = used; i < breakOutlines.Count; i++)
