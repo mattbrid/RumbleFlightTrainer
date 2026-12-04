@@ -148,7 +148,7 @@ internal sealed partial class StructureTelemetry
         {
             floorAvailable = found.HasValue;
             floorLogs++;
-            logger.Msg(found is { } floor
+            TrainerLog.Info(found is { } floor
                 ? $"Predicted-path floor query found the floor at y {floor.Height:0.00}."
                 : "Predicted-path floor query found no floor.");
         }
@@ -220,7 +220,7 @@ internal sealed partial class StructureTelemetry
         if (!structureMaterials.TryGetValue(key, out var material))
         {
             structureMaterials[key] = material = ReadMaterial(collider);
-            logger.Msg($"Structure material for {collider.name}: bounce {material.Bounciness:0.00}, friction {material.DynamicFriction:0.00} " +
+            TrainerLog.Info($"Structure material for {collider.name}: bounce {material.Bounciness:0.00}, friction {material.DynamicFriction:0.00} " +
                 $"dynamic and {material.StaticFriction:0.00} static ({material.FrictionCombine} friction, {material.BounceCombine} bounce).");
         }
         return material;

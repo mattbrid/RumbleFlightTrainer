@@ -1,12 +1,11 @@
 using HarmonyLib;
 using System.Reflection;
+using Il2CppInterop.Runtime.InteropTypes;
 using Il2CppRUMBLE.MoveSystem;
 using Il2CppRUMBLE.Players;
 using Il2CppRUMBLE.Players.Subsystems;
 using MelonLoader;
 using UnityEngine;
-using HoldRoutine = Il2CppRUMBLE.MoveSystem.HoldModifier._Execute_d__18;
-using FlickRoutine = Il2CppRUMBLE.MoveSystem.FlickModifier._Execute_d__19;
 
 namespace RumbleFlightTrainer;
 
@@ -20,7 +19,15 @@ internal sealed class FlightGameHooks : IDisposable
     public bool StructureCollisionProbeInstalled { get; }
     public bool EnvironmentCollisionProbeInstalled { get; }
 
-    public FlightGameHooks(MelonLogger.Instance logger, bool hitWarningEnabled)
+    private static FlightGameHooks? shared;
+
+    // Patching game methods takes a quarter of a second, so the hooks are installed once, while the game loads, and stay
+    // installed. Every hook reads the active runtime and does nothing without one, and the modifier step hooks also check
+    // whether that runtime wants modifier steps or the Flick Display, so starting or stopping the HUD patches nothing.
+    public static FlightGameHooks Install(MelonLogger.Instance logger) =>
+        shared ??= new FlightGameHooks(logger, observeModifiers: true, flickDisplay: true);
+
+    private FlightGameHooks(MelonLogger.Instance logger, bool observeModifiers, bool flickDisplay)
     {
         this.logger = logger;
         Patch(typeof(Structure), nameof(Structure.OnFetchFromPool), nameof(FetchPostfix), postfix: true);
@@ -28,11 +35,9 @@ internal sealed class FlightGameHooks : IDisposable
         Patch(typeof(Structure), nameof(Structure.Kill), nameof(KillPrefix));
         Patch(typeof(HoldModifier), nameof(HoldModifier.Execute), nameof(HoldPrefix));
         Patch(typeof(FlickModifier), nameof(FlickModifier.Execute), nameof(FlickPrefix));
-        if (hitWarningEnabled)
-        {
-            Patch(typeof(HoldRoutine), nameof(HoldRoutine.MoveNext), nameof(HoldStepPrefix), after: nameof(ModifierStepPostfix));
-            Patch(typeof(FlickRoutine), nameof(FlickRoutine.MoveNext), nameof(FlickStepPrefix), after: nameof(ModifierStepPostfix));
-        }
+        holdRoutine = observeModifiers ? PatchModifier(typeof(HoldModifier), nameof(HoldStepPrefix), nameof(ModifierStepPostfix)) : null;
+        flickRoutine = observeModifiers || flickDisplay
+            ? PatchModifier(typeof(FlickModifier), nameof(FlickStepPrefix), nameof(FlickStepPostfix)) : null;
         Patch(typeof(CombatManager), nameof(CombatManager.RegisterPlayerHitEvent), nameof(PlayerHitPrefix),
             finalizer: nameof(PlayerHitFinalizer));
         Patch(typeof(CombatManager), nameof(CombatManager.GetPjotrVelocityFactor), nameof(PlayerHitScorePostfix), postfix: true);
@@ -70,6 +75,18 @@ internal sealed class FlightGameHooks : IDisposable
 
     // Looked up by name at run time because the generated type names differ between binding generators.
     private static CombatRoutine? hitRoutine, belowRoutine, jumpRoutine, remoteJumpRoutine;
+    private static ModifierRoutineBindings? holdRoutine, flickRoutine;
+
+    private ModifierRoutineBindings? PatchModifier(Type type, string prefix, string postfix)
+    {
+        var bindings = ModifierRoutineBindings.Find(type, out string description);
+        if (bindings is null)
+        {
+            logger.Warning($"Flight hook for {type.Name} skipped: {description}");
+            return null;
+        }
+        return Patch(bindings.Type, "MoveNext", prefix, after: postfix) ? bindings : null;
+    }
 
     private CombatRoutine? PatchRoutine(string closureClass, string originalName, int generatedIndex, int generatedCount, string hook)
     {
@@ -230,28 +247,32 @@ internal sealed class FlightGameHooks : IDisposable
             capture.Guard("flick_execute", () => capture.OnModifier(__0, __1));
     }
 
-    private static void HoldStepPrefix(HoldRoutine __instance, out StructureTelemetry.HudModifierStep? __state)
+    private static void HoldStepPrefix(Il2CppObjectBase __instance, out StructureTelemetry.HudModifierStep? __state) =>
+        __state = BeginModifierStep(__instance, holdRoutine, "hold", ReadHoldDrive);
+
+    private static void FlickStepPrefix(Il2CppObjectBase __instance,
+        out (StructureTelemetry.HudModifierStep? Modifier, bool StartsCast) __state)
     {
-        __state = null;
-        if (Active is not { ObserveHudModifierSteps: true } capture)
-            return;
-        StructureTelemetry.HudModifierStep? step = null;
-        capture.Guard("hud_hold_force_begin", () => step = capture.BeginHudModifierStep(
-            __instance.Pointer, "hold", __instance.processor, __instance.config, __instance.__8__1?.structure,
-            __instance.__8__1?.rb, () => ReadHoldDrive(__instance)));
-        __state = step;
+        bool startsCast = false;
+        if (Active is { ObserveFlickDisplay: true } capture && flickRoutine is { } bindings)
+            capture.Guard("flick_display_begin", () => startsCast = capture.IsFlickCastStart(__instance, bindings));
+        __state = (BeginModifierStep(__instance, flickRoutine, "flick", ReadFlickDrive), startsCast);
     }
 
-    private static void FlickStepPrefix(FlickRoutine __instance, out StructureTelemetry.HudModifierStep? __state)
+    private static StructureTelemetry.HudModifierStep? BeginModifierStep(Il2CppObjectBase instance,
+        ModifierRoutineBindings? bindings, string kind, Func<object, ModifierRoutineBindings, object?, ModifierDrive?> readDrive)
     {
-        __state = null;
-        if (Active is not { ObserveHudModifierSteps: true } capture)
-            return;
+        if (Active is not { ObserveHudModifierSteps: true } capture || bindings is null)
+            return null;
         StructureTelemetry.HudModifierStep? step = null;
-        capture.Guard("hud_flick_force_begin", () => step = capture.BeginHudModifierStep(
-            __instance.Pointer, "flick", __instance.processor, __instance.config, __instance.__8__1?.structure,
-            __instance.__8__1?.rb, () => ReadFlickDrive(__instance)));
-        __state = step;
+        capture.Guard("hud_" + kind + "_force_begin", () =>
+        {
+            var closure = bindings.Display(instance);
+            step = capture.BeginHudModifierStep(instance.Pointer, kind, bindings.Processor(instance),
+                bindings.Configuration(instance), bindings.Structure(closure), bindings.Body(closure),
+                () => readDrive(instance, bindings, closure));
+        });
+        return step;
     }
 
     // The head and hand positions the fitted path model needs. A failed read just means no force prediction.
@@ -282,27 +303,28 @@ internal sealed class FlightGameHooks : IDisposable
             MelonLogger.Warning($"Could not read the game's {kind} drive, so the prediction skips it: {error.Message}");
     }
 
-    private static ModifierDrive? ReadHoldDrive(HoldRoutine routine)
+    private static ModifierDrive? ReadHoldDrive(object routine, ModifierRoutineBindings bindings, object? closure)
     {
         try
         {
-            var head = routine._headTransform_5__3;
-            var hand = routine._handTransform_5__4;
+            var head = bindings.Head(routine);
+            var hand = bindings.Hand(routine);
             if (head == null || hand == null)
                 return null;
-            float percentage = Convert.ToSingle(routine.__4__this.ForcePercentage, System.Globalization.CultureInfo.InvariantCulture);
-            float grounded = Convert.ToSingle(routine.__4__this.GroundedForcePercentage, System.Globalization.CultureInfo.InvariantCulture);
+            var modifier = bindings.Modifier<HoldModifier>(routine);
+            float percentage = Convert.ToSingle(modifier.ForcePercentage, System.Globalization.CultureInfo.InvariantCulture);
+            float grounded = Convert.ToSingle(modifier.GroundedForcePercentage, System.Globalization.CultureInfo.InvariantCulture);
             // The game's own reach values for this mass (set when the hold starts), and its head offset.
-            float n = routine.__8__1?.n ?? 0f, n2 = routine.__8__1?.n2 ?? 0f;
-            float headOffset = Convert.ToSingle(routine.__4__this.headOffset, System.Globalization.CultureInfo.InvariantCulture);
-            var (kp, ki, kd) = ReadGains(routine._velocityPIDController_5__2);
+            float n = bindings.Reach(closure), n2 = bindings.ReachOffset(closure);
+            float headOffset = Convert.ToSingle(modifier.headOffset, System.Globalization.CultureInfo.InvariantCulture);
+            var (kp, ki, kd) = ReadGains(bindings.VelocityPid(routine));
             // The hold ends when the structure's speed reaches these (read from the modifier; zero falls back to 8 m/s in the model).
-            float breakSpeed = Finite(Convert.ToSingle(routine.__4__this.VelocityTreshold, System.Globalization.CultureInfo.InvariantCulture));
-            float groundedBreak = Finite(Convert.ToSingle(routine.__4__this.GroundedVelocityTreshold, System.Globalization.CultureInfo.InvariantCulture));
+            float breakSpeed = Finite(Convert.ToSingle(modifier.VelocityTreshold, System.Globalization.CultureInfo.InvariantCulture));
+            float groundedBreak = Finite(Convert.ToSingle(modifier.GroundedVelocityTreshold, System.Globalization.CultureInfo.InvariantCulture));
             if (!breakSpeedsLogged)
             {
                 breakSpeedsLogged = true;
-                MelonLogger.Msg($"Hold break speeds read from the game: {breakSpeed:0.##} m/s free, {groundedBreak:0.##} m/s grounded.");
+                TrainerLog.Info($"Hold break speeds read from the game: {breakSpeed:0.##} m/s free, {groundedBreak:0.##} m/s grounded.");
             }
             return new ModifierDrive(ModifierKind.Hold, ToNumerics(head.position), ToNumerics(hand.position),
                 percentage / 2500f, GroundScale: grounded / 2500f, Reach: Finite(n), ReachOffset: Finite(n2),
@@ -315,20 +337,22 @@ internal sealed class FlightGameHooks : IDisposable
         }
     }
 
-    private static ModifierDrive? ReadFlickDrive(FlickRoutine routine)
+    private static ModifierDrive? ReadFlickDrive(object routine, ModifierRoutineBindings bindings, object? closure)
     {
         try
         {
-            var display = routine.__8__1;
-            var head = routine._head_5__2;
-            if (display?.rightHand == null || display.leftHand == null || head == null)
+            var left = bindings.LeftHand(closure);
+            var right = bindings.RightHand(closure);
+            var head = bindings.Head(routine);
+            if (left == null || right == null || head == null)
                 return null;
-            float scalar = Convert.ToSingle(routine.__4__this.holdForceScalar, System.Globalization.CultureInfo.InvariantCulture);
-            var middle = (display.rightHand.position + display.leftHand.position) * 0.5f;
-            var target = routine._targetFlickRotation_5__6;
-            float n = display.n, n2 = display.n2;
-            float headOffset = Convert.ToSingle(routine.__4__this.headOffset, System.Globalization.CultureInfo.InvariantCulture);
-            var (kp, ki, kd) = ReadGains(routine._velocityPIDController_5__3);
+            var modifier = bindings.Modifier<FlickModifier>(routine);
+            float scalar = Convert.ToSingle(modifier.holdForceScalar, System.Globalization.CultureInfo.InvariantCulture);
+            var middle = (right.position + left.position) * 0.5f;
+            var target = bindings.Target(routine);
+            float n = bindings.Reach(closure), n2 = bindings.ReachOffset(closure);
+            float headOffset = Convert.ToSingle(modifier.headOffset, System.Globalization.CultureInfo.InvariantCulture);
+            var (kp, ki, kd) = ReadGains(bindings.VelocityPid(routine));
             return new ModifierDrive(ModifierKind.Flick, ToNumerics(head.position), ToNumerics(middle), scalar / 1000f,
                 TargetRotation: new System.Numerics.Quaternion(target.x, target.y, target.z, target.w),
                 Reach: Finite(n), ReachOffset: Finite(n2), HeadOffset: FiniteOffset(headOffset), Kp: kp, Ki: ki, Kd: kd);
@@ -341,6 +365,14 @@ internal sealed class FlightGameHooks : IDisposable
     }
 
     private static System.Numerics.Vector3 ToNumerics(UnityEngine.Vector3 value) => new(value.x, value.y, value.z);
+
+    private static void FlickStepPostfix(Il2CppObjectBase __instance, bool __result,
+        (StructureTelemetry.HudModifierStep? Modifier, bool StartsCast) __state)
+    {
+        ModifierStepPostfix(__result, __state.Modifier);
+        if (Active is { ObserveFlickDisplay: true } capture && flickRoutine is { } bindings)
+            capture.Guard("flick_display", () => capture.ObserveFlickStep(__instance, bindings, __result, __state.StartsCast));
+    }
 
     private static void ModifierStepPostfix(bool __result, StructureTelemetry.HudModifierStep? __state)
     {

@@ -6,7 +6,7 @@ namespace RumbleFlightTrainer;
 internal sealed record IronBootsApproach(long Tick, int Segment, double SampleSeconds, StructureKey Structure,
     Vector3 Feet, Vector3 StructureOrigin, Vector3 VrVelocity, HudStructureCollider Box, IronBootsAlignment? Alignment,
     HudPlayerCollider? Player = null, ContactGeometry? Contact = null, HudPlayerCollider? Foot = null,
-    bool EstimatedContact = false)
+    bool EstimatedContact = false, bool Broke = false)
 {
     private const double MaxSampleAgeSeconds = 0.15;
 
@@ -143,15 +143,16 @@ internal readonly record struct IronBootsDisplay(IronBootsApproach Sample, bool 
             (latest.Tick > tick || latest.Structure != structure && latest.SampleSeconds > jump.Stamp.TimeSeconds))
             return current;
 
+        // Every sample returned from here is the contact that broke the structure through Iron Boots.
         var measured = currentSegment && current is { Contact: not null } contact &&
-            contact.Structure == structure && contact.Tick == tick ? contact : null;
+            contact.Structure == structure && contact.Tick == tick ? contact with { Broke = true } : null;
         if (jump.JumpDiagram is not { } sample)
             return measured;
 
-        return measured is null ? sample : sample with
+        return measured is null ? sample with { Broke = true } : sample with
         {
             Box = measured.Box, Player = measured.Player ?? sample.Player,
-            Foot = measured.Foot, Contact = measured.Contact, EstimatedContact = false
+            Foot = measured.Foot, Contact = measured.Contact, EstimatedContact = false, Broke = true
         };
     }
 }
@@ -182,6 +183,32 @@ internal readonly record struct IronBootsAlignment(float AngleDegrees, float Spe
         float originDot = Vector3.Dot(direction, originDirection);
         float angle = MathF.Atan2(Vector3.Cross(direction, originDirection).Length(), originDot) * (180f / MathF.PI);
         return new IronBootsAlignment(angle, speed * originDot, downDot, originDot, downThreshold, originThreshold);
+    }
+}
+
+// How close an Iron Boots approach is to the game's break cutoffs, for the angle text and arc colors.
+internal enum IronBootsWarningKind { Rising, Approaching, Breaking, Broke }
+
+internal readonly record struct IronBootsWarning(IronBootsWarningKind Kind, float Progress)
+{
+    // Rising: the VR body moves up, so no break is possible. Approaching: moving down, with Progress from 0 (far from the cutoffs)
+    // to 1 (at them), the lesser of the downward and toward-origin progress, since both cutoffs must be met. Breaking: both are
+    // met. Broke: a retained contact whose structure broke through Iron Boots.
+    public static IronBootsWarning Evaluate(IronBootsApproach approach)
+    {
+        if (approach.Broke)
+            return new(IronBootsWarningKind.Broke, 1f);
+        if (!(approach.VrVelocity.Y < 0f) || approach.Alignment is not { } alignment)
+            return new(IronBootsWarningKind.Rising, 0f);
+        if (alignment.MeetsDownCutoff && alignment.MeetsOriginCutoff)
+            return new(IronBootsWarningKind.Breaking, 1f);
+
+        float down = alignment.DownThreshold > 0f
+            ? Math.Clamp(alignment.DownDot / alignment.DownThreshold, 0f, 1f)
+            : alignment.DownDot > 0f ? 1f : 0f;
+        float origin = Math.Clamp((alignment.OriginDot + 1f) / (alignment.OriginThreshold + 1f), 0f, 1f);
+        float progress = MathF.Min(down, origin);
+        return new(IronBootsWarningKind.Approaching, float.IsFinite(progress) ? progress : 0f);
     }
 }
 

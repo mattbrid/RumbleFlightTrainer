@@ -11,6 +11,8 @@ internal static class FlightBakedWireframes
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private static readonly Lazy<Dictionary<string, Wireframe>> Assets = new(Load);
 
+    public static void Preload() => _ = Assets.Value;
+
     private sealed record Wireframe(int FormatVersion, string GameVersion, string MeshName, string CookingOptions,
         MeshLocalBounds Bounds, Vec3 Scale, MeshEdge[] Edges);
 

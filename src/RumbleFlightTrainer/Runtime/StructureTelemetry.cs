@@ -248,7 +248,10 @@ internal sealed partial class StructureTelemetry : IDisposable
         }
         contacts[key] = new ActiveContact(own, other, observation);
         if (tick is { } contactTick)
+        {
             SampleIronBoots(contactTick, observedAt, observation, entry, own, other);
+            SampleSlipBall(contactTick, observedAt, observation, entry, own, other);
+        }
         session.CaptureContact(Time.frameCount, observation);
     }
 
@@ -404,6 +407,10 @@ internal sealed partial class StructureTelemetry : IDisposable
     public void ResetContacts()
     {
         ironBootsTarget = null;
+        slipBallTarget = null;
+        slipBallAccelerations.Reset();
+        slipBallSupport.Reset();
+        slipBallSupportTick = null;
         ironBootsGate.Reset();
         ironBootsPreSolve = null;
         CloseContacts(null, "coordinate_segment_changed");

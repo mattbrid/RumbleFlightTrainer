@@ -59,6 +59,7 @@ internal sealed partial class StructureTelemetry
 
     public void OnFetch(Structure structure)
     {
+        ClearFlickDisplay(structure);
         int id = structure.GetInstanceID();
         if (keys.Remove(id, out var oldKey))
         {
@@ -75,6 +76,7 @@ internal sealed partial class StructureTelemetry
 
     public void OnReturn(Structure structure)
     {
+        ClearFlickDisplay(structure);
         int id = structure.GetInstanceID();
         returned.Add(id);
         if (!keys.TryGetValue(id, out var key))
@@ -95,6 +97,7 @@ internal sealed partial class StructureTelemetry
 
     public void OnKill(Structure structure)
     {
+        ClearFlickDisplay(structure);
         if (TryTracked(structure, out var entry))
             Record("structure_kill_requested", "Structure.Kill", entry,
                 collisionSequence: entry is null ? null : DirectEnvironmentImpact(entry.Key));
@@ -105,6 +108,7 @@ internal sealed partial class StructureTelemetry
         if (entry.Destroyed || disposed)
             return;
         entry.Destroyed = true;
+        ClearFlickDisplay(entry.Structure);
         entry.DestructionTick = session.LastPhysicsTick;
         destroyedHudKeys.Add(entry.Key);
         if (terrainLayer is null)

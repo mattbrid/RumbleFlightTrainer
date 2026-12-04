@@ -29,7 +29,7 @@ internal sealed class FlightRuntime
     private ConfigurableJoint? supportJoint;
 
     private FlightRuntime(Scene scene, PlayerController controller, PlayerMovement movement, Rigidbody body,
-        MelonLogger.Instance logger, float ironBootsVerticalVelocityThreshold, bool hitWarningEnabled)
+        MelonLogger.Instance logger, float ironBootsVerticalVelocityThreshold, bool observeModifiers, bool flickDisplay)
     {
         this.scene = scene;
         sceneExitReason = scene.name == Gym ? "left_active_gym" : "left_active_map";
@@ -37,26 +37,31 @@ internal sealed class FlightRuntime
         this.logger = logger;
         Controller = controller;
         Movement = movement;
-        hooks = new FlightGameHooks(logger, hitWarningEnabled);
-        try
-        {
-            if (!observerRegistered)
-            {
-                ClassInjector.RegisterTypeInIl2Cpp<FlightContactObserver>();
-                observerRegistered = true;
-            }
-            var capture = new CaptureMetadata(Application.version, controller.ActorNo,
-                hooks.StructureCollisionProbeInstalled, hooks.EnvironmentCollisionProbeInstalled);
-            Observations = new FlightObservationStream(capture);
-            Observations.ObservationCaptured += Publish;
-            Telemetry = new StructureTelemetry(Observations, controller, body, logger, scene.name == Gym,
-                ironBootsVerticalVelocityThreshold);
-        }
-        catch
-        {
-            hooks.Dispose();
-            throw;
-        }
+        hooks = FlightGameHooks.Install(logger);
+        RegisterObserver();
+        var capture = new CaptureMetadata(Application.version, controller.ActorNo,
+            hooks.StructureCollisionProbeInstalled, hooks.EnvironmentCollisionProbeInstalled);
+        Observations = new FlightObservationStream(capture);
+        Observations.ObservationCaptured += Publish;
+        Telemetry = new StructureTelemetry(Observations, controller, body, logger, ironBootsEnabled: true,
+            ironBootsVerticalVelocityThreshold) { ObserveFlickDisplay = flickDisplay };
+    }
+
+    // Does the one-time work of starting the HUD ahead of time, so the first HUD frame in the Gym or Park does not stall:
+    // the game hooks, the contact observer's Il2Cpp type and the baked outlines.
+    public static void Prepare(MelonLogger.Instance logger)
+    {
+        FlightGameHooks.Install(logger);
+        RegisterObserver();
+        FlightBakedWireframes.Preload();
+    }
+
+    private static void RegisterObserver()
+    {
+        if (observerRegistered)
+            return;
+        ClassInjector.RegisterTypeInIl2Cpp<FlightContactObserver>();
+        observerRegistered = true;
     }
 
     public static StructureTelemetry? ActiveTelemetry => current?.Telemetry;
@@ -70,11 +75,12 @@ internal sealed class FlightRuntime
     public static bool IsTrainerMap(string name) => name is Gym or "Park";
 
     public static FlightRuntime? TryOpenTrainer(Scene scene, MelonLogger.Instance logger, float ironBootsVerticalVelocityThreshold,
-        bool hitWarningEnabled) =>
-        IsTrainerMap(scene.name) ? TryOpen(scene, logger, ironBootsVerticalVelocityThreshold, hitWarningEnabled) : null;
+        bool observeModifiers, bool flickDisplay) =>
+        IsTrainerMap(scene.name) ? TryOpen(scene, logger, ironBootsVerticalVelocityThreshold,
+            observeModifiers, flickDisplay) : null;
 
     private static FlightRuntime? TryOpen(Scene scene, MelonLogger.Instance logger, float ironBootsVerticalVelocityThreshold,
-        bool hitWarningEnabled)
+        bool observeModifiers, bool flickDisplay)
     {
         if (current is { } existing)
         {
@@ -88,7 +94,7 @@ internal sealed class FlightRuntime
         var body = controller?.PlayerPhysics?.PhysicsRigidbody;
         return controller == null || movement == null || body == null ? null :
             current = new FlightRuntime(scene, controller, movement, body, logger, ironBootsVerticalVelocityThreshold,
-                hitWarningEnabled);
+                observeModifiers, flickDisplay);
     }
 
     public void AttachTrainer(Action<TraceRecord> observe, Action<string> stop)
@@ -111,7 +117,6 @@ internal sealed class FlightRuntime
         current = null;
         Observations.ObservationCaptured -= Publish;
         ReleaseTelemetry();
-        hooks.Dispose();
     }
 
     public bool BeginFrame()
@@ -138,6 +143,7 @@ internal sealed class FlightRuntime
         if (originObserved && originId != nextOriginId)
         {
             Telemetry?.ResetContacts();
+            Telemetry?.ResetFlickDisplay();
             Observations.StartSegment(frame, "melon_late_update", "tracking_origin_instance_changed");
         }
         originId = nextOriginId;

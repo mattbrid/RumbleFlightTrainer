@@ -28,6 +28,22 @@ internal sealed class CombatRoutine
 
     public object? Owner(object routine) => owner(routine);
 
+    public static CombatRoutine? Find(Type modifier, out string description)
+    {
+        const BindingFlags instance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        var candidates = modifier.GetNestedTypes(AnyNested).Where(type =>
+            type.GetMethod("MoveNext", instance | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null)
+                ?.ReturnType == typeof(bool) &&
+            type.GetProperty("__4__this", instance)?.PropertyType == modifier &&
+            type.GetProperty("processor", instance)?.PropertyType == typeof(IProcessor) &&
+            type.GetProperty("config", instance)?.PropertyType == typeof(StackConfiguration)).ToArray();
+        if (candidates.Length == 1)
+            return Wrap(candidates[0], candidates[0].FullName ?? modifier.Name, out description);
+
+        description = $"found {candidates.Length} matching {modifier.Name} coroutines";
+        return null;
+    }
+
     /// <summary>
     /// Returns the nested type, or null when neither the original name nor the numbered replacement can be trusted.
     /// <paramref name="generatedCount"/> is how many sibling coroutine classes the closure class holds; a different

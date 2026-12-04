@@ -54,17 +54,19 @@ internal static class ModifierPathModel
         var head = drive.Head + drive.HeadVelocity * travel;
         var hand = drive.Hand + drive.HandVelocity * travel;
         if (drive.Reach > 0f)
-        {
-            // The game's ConstructHoldPosition (hold and flick alike): P is the head raised by the head offset, d runs from P to the
-            // hand, and the target is P + n d plus half of n2 along d. n and n2 depend on the structure's mass.
-            var origin = head + new Vector3(0f, drive.HeadOffset, 0f);
-            var toHand = hand - origin;
-            float length = toHand.Length();
-            var along = length > 1e-5f ? toHand / length : Vector3.Zero;
-            return origin + drive.Reach * toHand + 0.5f * drive.ReachOffset * along;
-        }
+            return ConstructPosition(head, hand, drive.HeadOffset, drive.Reach, drive.ReachOffset);
         float reach = drive.Kind == ModifierKind.Hold ? HoldReach : FlickReach;
         return head + reach * (hand - head) + new Vector3(0f, TargetLift, 0f);
+    }
+
+    // The game's ConstructHoldPosition. For Flick, hand is the midpoint and both reach values are mass dependent.
+    public static Vector3 ConstructPosition(Vector3 head, Vector3 hand, float headOffset, float reach, float reachOffset)
+    {
+        var origin = head + new Vector3(0f, headOffset, 0f);
+        var toHand = hand - origin;
+        float length = toHand.Length();
+        var along = length > 1e-5f ? toHand / length : Vector3.Zero;
+        return origin + reach * toHand + 0.5f * reachOffset * along;
     }
 
     public static bool BreaksAt(ModifierKind kind, float speed) => kind == ModifierKind.Hold && speed > HoldBreakSpeed;

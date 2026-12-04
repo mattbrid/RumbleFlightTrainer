@@ -1,3 +1,4 @@
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -31,6 +32,8 @@ internal sealed partial class FlightHudView
         line.sortingOrder = sortingOrder;
         line.shadowCastingMode = ShadowCastingMode.Off;
         line.receiveShadows = false;
+        // HUD lines ignore depth, so a map's baked occlusion culling must not hide a far one (the horizon, a reticle) behind walls.
+        line.allowOcclusionWhenDynamic = false;
         line.startWidth = width;
         line.endWidth = width;
         line.numCapVertices = 5;
@@ -50,17 +53,51 @@ internal sealed partial class FlightHudView
             this.outline = outline;
             this.width = width;
             this.outlineThickness = outlineThickness;
-            outline.enabled = outlineThickness > 0;
+            enabled = stroke.enabled;
+            outline.enabled = enabled && outlineThickness > 0;
         }
 
+        // Positions written in one call per renderer, and the material set only when it changes: each call into the game's
+        // native code costs far more than the managed work, and projections rewrite many lines every frame.
+        private Il2CppStructArray<Vector3>? buffer;
+        private Material? material;
+
         public Transform Transform => stroke.transform;
-        public Material Material { set => stroke.sharedMaterial = value; }
+        public Material Material
+        {
+            set
+            {
+                if (ReferenceEquals(material, value))
+                    return;
+                material = value;
+                stroke.sharedMaterial = value;
+            }
+        }
+
+        public void SetPositions(Vector3[] points, int count)
+        {
+            if (buffer is null || buffer.Length != count)
+            {
+                buffer = new Il2CppStructArray<Vector3>(count);
+                PositionCount = count;
+            }
+            for (int i = 0; i < count; i++)
+                buffer[i] = points[i];
+            stroke.SetPositions(buffer);
+            outline.SetPositions(buffer);
+        }
+
+        // Kept here so setting the same state again does not call into the game. Only this class enables the renderers.
+        private bool enabled;
 
         public bool Enabled
         {
-            get => stroke.enabled;
+            get => enabled;
             set
             {
+                if (enabled == value)
+                    return;
+                enabled = value;
                 stroke.enabled = value;
                 outline.enabled = value && outlineThickness > 0;
             }
@@ -85,7 +122,7 @@ internal sealed partial class FlightHudView
         {
             outline.sharedMaterial = material;
             outlineThickness = thickness;
-            outline.enabled = stroke.enabled && thickness > 0;
+            outline.enabled = enabled && thickness > 0;
             // The solid line's width curve already contains its absolute width.
             outline.startWidth = outline.endWidth = width + 2 * thickness;
         }

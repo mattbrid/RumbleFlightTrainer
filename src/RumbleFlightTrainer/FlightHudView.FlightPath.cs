@@ -6,11 +6,10 @@ internal sealed partial class FlightHudView
 {
     // Line widths elsewhere are tuned for the 0.84 m HUD plane.
     private const float HudPlaneMeters = 0.84f;
-    private const float HudReticleScale = 0.4f;
-    private const float HudReticleGapMeters = 0.025f;
 
     private readonly bool showFlightPath;
     private readonly FlightPathStyle flightPathStyle;
+    private readonly VelocityReticleStyle velocityStyle;
     private readonly bool showHeld;
     private readonly HeldStructureStyle heldStyle;
     private Transform? flightPathMarker;
@@ -24,6 +23,8 @@ internal sealed partial class FlightHudView
     private readonly System.Numerics.Vector3[] scenePlayerOffsets = new System.Numerics.Vector3[FighterFlightPath.PathSamples];
     private readonly Dictionary<StructureKey, System.Numerics.Vector3[]> sceneStructureOffsets = new();
     private bool scenePlayerValid;
+    private readonly System.Numerics.Vector3[] smoothOffsets = new System.Numerics.Vector3[FighterFlightPath.PathSamples];
+    private Vector3[] pathPoints = new Vector3[FighterFlightPath.PathSamples];
 
     private void DrawFlightPath(Transform headset, HudMotionSample? motion, Vector3? playerCenter,
         HitWarningMotion? playerPath)
@@ -43,12 +44,22 @@ internal sealed partial class FlightHudView
         Vector3? hudOrigin = null;
         if (heldStyle.InPhysicsHud)
             hudOrigin = origin;
-        DrawPredictedPath(ref flightPathLine, flightPathStyle.ShowPredictedPath, playerPath, origin,
+        // From the scene timeline at render time, so the path starts where you are now and moves smoothly between ticks.
+        Vector3 pathOrigin = origin;
+        bool smooth = scenePlayerValid && currentRun is not null && flightPathStyle.ShowPredictedPath;
+        if (smooth)
+        {
+            pathOrigin = ToUnity(SmoothPlayerPath(flightPathStyle.PredictedPathSeconds, smoothOffsets));
+            if (hudOrigin is not null)
+                hudOrigin = pathOrigin;
+        }
+        DrawPredictedPath(ref flightPathLine, flightPathStyle.ShowPredictedPath, playerPath, pathOrigin,
             flightPathStyle.PredictedPathSeconds, hitbox, flightPathStyle.PathWidth, flightPathStyle.PathOutlineWidth,
-            flightPathStyle.DistanceMeters, hudOrigin, scenePlayerValid ? scenePlayerOffsets : null);
+            hudOrigin, smooth ? smoothOffsets : scenePlayerValid ? scenePlayerOffsets : null);
         var world = new Vector3(travel.X, travel.Y, travel.Z);
-        if (!flightPathStyle.ShowReticle ||
-            !TryPlaceReticle(headset, origin, world, flightPathStyle.DistanceMeters, out var position, out var rotation))
+        // The reticle always sits in the world, even when the path draws in the physics HUD.
+        if (!velocityStyle.ShowReticle ||
+            !TryPlaceReticle(headset, origin, world, velocityStyle.DistanceMeters, out var position, out var rotation))
         {
             // Keep the hysteresis state so the marker returns as soon as the gaze reaches it.
             HideReticle();
@@ -83,7 +94,7 @@ internal sealed partial class FlightHudView
 
     // One polyline from the center of mass along the predicted motion. Width follows the HUD plane convention.
     private void DrawPredictedPath(ref HudLine? line, bool enabled, HitWarningMotion? motion, Vector3 origin,
-        float seconds, Material color, float width, float outline, float distance, Vector3? hudOrigin = null,
+        float seconds, Material color, float width, float outline, Vector3? hudOrigin = null,
         System.Numerics.Vector3[]? precomputed = null)
     {
         if (!enabled || motion is not { } predicted)
@@ -95,8 +106,10 @@ internal sealed partial class FlightHudView
 
         if (line is null)
         {
-            // The scaled physics HUD already sits on the HUD plane, so its strokes use the configured widths directly.
-            float scale = hudOrigin is null ? FighterFlightPath.ApparentScale(distance) / HudPlaneMeters : 1f;
+            // The scaled physics HUD already sits on the HUD plane, so its strokes use the configured widths directly. In the world,
+            // widths are measured at the default reticle distance, so the Velocity tab's distances do not change path strokes.
+            float scale = hudOrigin is null
+                ? FighterFlightPath.ApparentScale(FighterFlightPath.DistanceMeters.Default) / HudPlaneMeters : 1f;
             line = Line(root.transform, "Predicted path", color, width * scale, outline * scale, DrawOrder.InstrumentLines,
                 new Vector3[FighterFlightPath.PathSamples]);
         }
@@ -104,22 +117,16 @@ internal sealed partial class FlightHudView
             precomputed.CopyTo(pathOffsets, 0);
         else
             FighterFlightPath.SamplePath(predicted, seconds, pathOffsets);
-        Vector3 start = hudOrigin is { } reference ? (origin - reference) * HudContactPlacement.Scale : Vector3.zero;
+        Vector3 start = hudOrigin is { } reference ? (origin - reference) * PhysicsPlacementScale : Vector3.zero;
         for (int i = 0; i < pathOffsets.Length; i++)
         {
             var offset = pathOffsets[i];
             var local = new Vector3(offset.X, offset.Y, offset.Z);
-            if (hudOrigin is null)
-            {
-                line.SetPosition(i, origin + local);
-                continue;
-            }
-
             // Physics HUD offsets scale down around the player. The line is not cut at the HUD's edge, so a long path stays whole.
-            Vector3 point = start + local * HudContactPlacement.Scale;
             // The anchor's yaw cancels the view rotation used for the other contact geometry, so offsets stay world-aligned.
-            line.SetPosition(i, anchor.position + point);
+            pathPoints[i] = hudOrigin is null ? origin + local : anchor.position + start + local * PhysicsPlacementScale;
         }
+        line.SetPositions(pathPoints, pathOffsets.Length);
         line.Material = color;
         line.Enabled = true;
     }
@@ -142,11 +149,11 @@ internal sealed partial class FlightHudView
     private Transform CreateFlightPathMarker()
     {
         var marker = Child(root.transform, "Flight path marker").transform;
-        var color = ColorMaterial(hitbox.shader, ToColor(flightPathStyle.LineColor));
-        float scale = FighterFlightPath.ApparentScale(flightPathStyle.DistanceMeters);
-        float radius = flightPathStyle.SizeMeters * scale;
-        float width = flightPathStyle.LineWidth * scale / HudPlaneMeters;
-        float outline = flightPathStyle.LineOutlineWidth * scale / HudPlaneMeters;
+        var color = ColorMaterial(hitbox.shader, ToColor(velocityStyle.LineColor));
+        float scale = FighterFlightPath.ApparentScale(velocityStyle.DistanceMeters);
+        float radius = velocityStyle.SizeMeters * scale;
+        float width = velocityStyle.LineWidth * scale / HudPlaneMeters;
+        float outline = velocityStyle.LineOutlineWidth * scale / HudPlaneMeters;
         // A circle with a wing on each side and a fin above, the standard flight-path symbol.
         Stroke("Circle", Arc(radius, 32));
         Stroke("Left wing", new Vector3(-radius, 0f, 0f), new Vector3(-2f * radius, 0f, 0f));
@@ -157,6 +164,8 @@ internal sealed partial class FlightHudView
         void Stroke(string name, params Vector3[] points) =>
             Line(marker, name, color, width, outline, DrawOrder.InstrumentLines, points);
     }
+
+    private System.Numerics.Vector3 smoothStart;
 
     private void DrawHeldStructures(Transform headset, IReadOnlyList<HudHeldStructure>? held, Vector3? playerCenter)
     {
@@ -174,36 +183,29 @@ internal sealed partial class FlightHudView
                 if (!moving || direction is not { } travel)
                     continue;
 
-                // Project from the structure itself, or from its place in the physics HUD when that setting is on.
+                // The path projects from the structure itself, or from its place in the physics HUD when that setting is on.
                 var color = StructureMaterial(item.Key);
                 Vector3? hudOrigin = null;
                 if (heldStyle.InPhysicsHud)
-                    hudOrigin = playerCenter.HasValue ? playerCenter.Value : headset.position;
-                if (heldStyle.ShowPredictedPath && !(sceneStructureHorizon.TryGetValue(item.Key, out float reach) && reach < 0.04f))
+                    hudOrigin = currentRun is not null ? ToUnity(SmoothPlayer(0f)) : playerCenter.HasValue ? playerCenter.Value : headset.position;
+                bool hasTimeline = currentRun is not null && currentRun.Structures.ContainsKey(item.Key);
+                bool smooth = hasTimeline && SmoothStructurePath(item.Key, heldStyle.PredictedPathSeconds, smoothOffsets, out smoothStart);
+                if (heldStyle.ShowPredictedPath && (smooth || !hasTimeline &&
+                    !(sceneStructureHorizon.TryGetValue(item.Key, out float reach) && reach < 0.04f)))
                 {
                     if (paths == heldPaths.Count)
                         heldPaths.Add(null);
                     var path = heldPaths[paths];
-                    DrawPredictedPath(ref path, true, item.Motion, item.CenterWorld, heldStyle.PredictedPathSeconds,
-                        color, heldStyle.PathWidth, heldStyle.PathOutlineWidth, heldStyle.DistanceMeters, hudOrigin,
-                        sceneStructureOffsets.GetValueOrDefault(item.Key));
+                    DrawPredictedPath(ref path, true, item.Motion, smooth ? ToUnity(smoothStart) : item.CenterWorld, heldStyle.PredictedPathSeconds,
+                        color, heldStyle.PathWidth, heldStyle.PathOutlineWidth, hudOrigin,
+                        smooth ? smoothOffsets : sceneStructureOffsets.GetValueOrDefault(item.Key));
                     heldPaths[paths++] = path;
                 }
 
+                // The circle always sits in the world on the structure's velocity, never in the physics HUD.
                 var world = new Vector3(travel.X, travel.Y, travel.Z);
-                Vector3 position;
-                Quaternion rotation;
-                if (hudOrigin is { } reference)
-                {
-                    // The circle sits just off the structure's miniature, pointing along its velocity.
-                    float gap = Mathf.Min(heldStyle.DistanceMeters * HudContactPlacement.Scale, HudReticleGapMeters);
-                    position = anchor.position + (item.CenterWorld - reference) * HudContactPlacement.Scale + world * gap;
-                    Vector3 sight = position - headset.position;
-                    rotation = sight.sqrMagnitude > 1e-6f ? Quaternion.LookRotation(sight, Vector3.up) : Quaternion.identity;
-                }
-                else if (!TryPlaceReticle(headset, item.CenterWorld, world, heldStyle.DistanceMeters, out position, out rotation))
-                    continue;
-                if (!heldStyle.ShowReticle)
+                if (!velocityStyle.HeldShowReticle ||
+                    !TryPlaceReticle(headset, item.CenterWorld, world, velocityStyle.HeldDistanceMeters, out var position, out var rotation))
                     continue;
 
                 if (circles == heldMarkers.Count)
@@ -231,11 +233,10 @@ internal sealed partial class FlightHudView
 
     private HudLine CreateHeldMarker()
     {
-        // In the physics HUD the circle is a small ring, not a distant marker.
-        float scale = heldStyle.InPhysicsHud ? 1f : FighterFlightPath.ApparentScale(heldStyle.DistanceMeters);
-        float radius = heldStyle.SizeMeters * (heldStyle.InPhysicsHud ? HudReticleScale : scale);
-        float width = heldStyle.LineWidth * scale / (heldStyle.InPhysicsHud ? 1f : HudPlaneMeters);
-        float outline = heldStyle.LineOutlineWidth * scale / (heldStyle.InPhysicsHud ? 1f : HudPlaneMeters);
+        float scale = FighterFlightPath.ApparentScale(velocityStyle.HeldDistanceMeters);
+        float radius = velocityStyle.HeldSizeMeters * scale;
+        float width = velocityStyle.HeldLineWidth * scale / HudPlaneMeters;
+        float outline = velocityStyle.HeldLineOutlineWidth * scale / HudPlaneMeters;
         return Line(root.transform, "Held structure marker", structureMaterials[0], width, outline,
             DrawOrder.InstrumentLines, Arc(radius, 32));
     }
@@ -319,6 +320,27 @@ internal sealed partial class FlightHudView
     private void ComputeScene(IReadOnlyList<HudHeldStructure>? held, Vector3? playerCenter, HitWarningMotion? playerPath,
         IPathWorld? pathWorld, Func<HudHeldStructure, PathOutputs, int, float, float?>? impactFinder)
     {
+        bool wantPlayer = showFlightPath && flightPathStyle.ShowPredictedPath;
+        bool wantHeld = heldStyle.ShowPredictedPath;
+        bool wantProjections = showFlightPath && flightPathStyle.ShowProjections;
+        // A predicted impact is always looked for while a structure is held, flicked or just released.
+        bool wantImpacts = held is { Count: > 0 };
+        bool wanted = (wantPlayer || wantHeld || wantProjections || wantImpacts) && playerCenter.HasValue && playerPath.HasValue;
+
+        // The model's inputs change only on physics ticks, so it runs at most once per tick, or once every few ticks as set.
+        // In between, drawing follows the runs' timelines (FlightHudView.SceneBlend.cs). A change in the set of
+        // simulated structures runs it again at once, because the hit warning reads the outputs by position in that set.
+        int tick = PhysicsTick();
+        if (wanted && scenePlayerValid && tick >= sceneTick && tick - sceneTick < flightPathStyle.PredictionIntervalTicks &&
+            SameSceneItems(held))
+            return;
+        sceneTick = tick;
+        projectionStale = true;
+        sceneHeldKeys.Clear();
+        if (held is not null)
+            foreach (var item in held)
+                sceneHeldKeys.Add((item.Key, item.Mass > 0f));
+
         scenePlayerValid = false;
         sceneOutputs = null;
         sceneWarningOutputs = null;
@@ -328,13 +350,11 @@ internal sealed partial class FlightHudView
         sceneImpacts.Clear();
         sceneBodies.Clear();
         sceneItems.Clear();
-        bool wantPlayer = showFlightPath && flightPathStyle.ShowPredictedPath;
-        bool wantHeld = heldStyle.ShowPredictedPath;
-        bool wantProjections = showFlightPath && flightPathStyle.ShowProjections;
-        // A predicted impact is always looked for while a structure is held, flicked or just released.
-        bool wantImpacts = held is { Count: > 0 };
-        if (!wantPlayer && !wantHeld && !wantProjections && !wantImpacts || playerCenter is not { } center || playerPath is not { } motion)
+        if (!wanted || playerCenter is not { } center || playerPath is not { } motion)
+        {
+            ClearRuns();
             return;
+        }
 
         // Structures that were just held or flicked keep coasting under the same floor and rotation rules.
         if (held is not null)
@@ -357,7 +377,11 @@ internal sealed partial class FlightHudView
         scenePlayerValid = true;
         sceneOutputs = outputs;
         sceneCenter = ToNumerics(center);
+        var run = RecordRun(outputs, sceneCenter, seconds);
         LimitPaths(outputs, seconds, structuresShown, sceneItems, impactFinder);
+        for (int i = 0; i < sceneBodies.Count && i < sceneHorizons.Count; i++)
+            if (run.Structures.TryGetValue(sceneBodies[i].Key, out var timeline))
+                timeline.End = sceneHorizons[i];
         // The drawn scene is as long as its longest path, and the player's samples are spread over that length.
         float drawn = playerShown;
         for (int i = 0; i < sceneHorizons.Count; i++)
@@ -371,6 +395,23 @@ internal sealed partial class FlightHudView
             sceneStructureHorizon[sceneBodies[i].Key] = sceneHorizons[i];
         }
     }
+
+    private int sceneTick = int.MinValue;
+
+    private static int PhysicsTick() => Mathf.RoundToInt(Time.fixedTime / Mathf.Max(1e-4f, Time.fixedDeltaTime));
+    private readonly List<(StructureKey Key, bool Simulated)> sceneHeldKeys = new();
+
+    private bool SameSceneItems(IReadOnlyList<HudHeldStructure>? held)
+    {
+        int count = held?.Count ?? 0;
+        if (count != sceneHeldKeys.Count)
+            return false;
+        for (int i = 0; i < count; i++)
+            if (held![i].Key != sceneHeldKeys[i].Key || held[i].Mass > 0f != sceneHeldKeys[i].Simulated)
+                return false;
+        return true;
+    }
+
 
     // Spreads the first `length` seconds of `source` (sampled over `seconds`) evenly over `target`.
     private static void ResamplePlayer(System.Numerics.Vector3[] source, System.Numerics.Vector3[] target, float seconds, float length)

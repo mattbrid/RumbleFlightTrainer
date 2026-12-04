@@ -75,7 +75,7 @@ internal static class TrainerSettingsMenu
                 ?? throw new MissingMemberException(register.ReturnType.FullName, "OnModSaved");
             var model = register.Invoke(null, new object[] { trainer, categories });
             saved.AddEventHandler(model, onSaved);
-            trainer.LoggerInstance.Msg($"Registered {categories.Length} settings tabs with UIFramework.");
+            TrainerLog.Info($"Registered {categories.Length} settings tabs with UIFramework.");
             return () => saved.RemoveEventHandler(model, onSaved);
         }
         catch (Exception error)

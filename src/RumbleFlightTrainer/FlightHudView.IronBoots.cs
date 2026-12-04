@@ -8,6 +8,23 @@ internal sealed partial class FlightHudView
     private IronBootsPanel? ironBootsPanel;
     private IronBootsApproach? shownIronBoots;
     private IronBootsDiagram? shownDiagram;
+    private Material? ironBootsArcMaterial;
+
+    private static readonly Color IronBootsRising = new(0.30f, 0.60f, 1f);
+    private static readonly Color IronBootsGreen = new(0.30f, 1f, 0.40f);
+    private static readonly Color IronBootsYellow = new(1f, 0.90f, 0.20f);
+    private static readonly Color IronBootsOrange = new(1f, 0.55f, 0.10f);
+    private static readonly Color IronBootsRed = new(1f, 0.20f, 0.20f);
+
+    // Blue while rising; green, yellow then orange as a descent nears the break cutoffs; red at or past them and on a break.
+    private static Color IronBootsWarningColor(IronBootsWarning warning) => warning.Kind switch
+    {
+        IronBootsWarningKind.Rising => IronBootsRising,
+        IronBootsWarningKind.Approaching => warning.Progress < 0.5f
+            ? Color.Lerp(IronBootsGreen, IronBootsYellow, warning.Progress * 2f)
+            : Color.Lerp(IronBootsYellow, IronBootsOrange, (warning.Progress - 0.5f) * 2f),
+        _ => IronBootsRed,
+    };
 
     private sealed record IronBootsPanel(GameObject Root, HudLine Box, HudLine Player, HudLine Foot,
         HudLine Velocity, HudLine Arrowhead, HudLine OriginRay, HudLine Origin,
@@ -57,14 +74,14 @@ internal sealed partial class FlightHudView
             SetDiagramDot(panel.Origin, diagram.Origin);
             SetDiagramDot(panel.Feet, diagram.Feet);
             panel.Contact.Transform.localPosition = DiagramPoint(diagram.Contact);
-            panel.LastContact.text = approach.EstimatedContact ? "Last contact (estimated)" : "Last contact";
             SetDiagramPath(panel.Arc, diagram.Arc);
             panel.Arc.Enabled = diagram.Arc.Length > 0 && approach.Alignment.HasValue;
 
-            bool aligned = approach.Alignment is { MeetsDownCutoff: true, MeetsOriginCutoff: true };
-            var alignmentColor = aligned ? hitbox : hitWarningOutline;
-            panel.Arc.Material = alignmentColor;
-            panel.Angle.color = Color.Lerp(alignmentColor.color, Color.white, 0.30f);
+            var warningColor = IronBootsWarningColor(IronBootsWarning.Evaluate(approach));
+            var arcMaterial = ironBootsArcMaterial ??= ColorMaterial(hitbox.shader, warningColor);
+            arcMaterial.SetColor("_Color", warningColor);
+            panel.Arc.Material = arcMaterial;
+            panel.Angle.color = Color.Lerp(warningColor, Color.white, 0.30f);
             panel.Angle.text = approach.Alignment is { } alignment
                 ? FormattableString.Invariant($"{alignment.AngleDegrees:F0} deg") : string.Empty;
             panel.Angle.transform.localPosition = DiagramPoint(diagram.AngleLabel) + Vector3.back * 0.004f;
@@ -87,6 +104,7 @@ internal sealed partial class FlightHudView
     {
         var panel = Child(anchor, "Iron Boots diagram");
         var transform = panel.transform;
+        transform.localScale = Vector3.one * ironBootsStyle.Scale;
         var box = DiagramLine("Box cross-section", hitbox, 0.0016f, DrawOrder.Wireframe);
         box.Loop = true;
         var player = DiagramLine("Player profile", hitbox, 0.0018f, DrawOrder.Wireframe);
@@ -105,6 +123,7 @@ internal sealed partial class FlightHudView
             ironBootsStyle.TextFontSize, ironBootsStyle.TextOutlineWidth);
         var last = CreateHudLabel(transform, "Last contact", new Vector2(28f, 4f), TextAlignmentOptions.Center,
             ironBootsStyle.TextFontSize, ironBootsStyle.TextOutlineWidth);
+        last.text = "Last contact";
         last.transform.localPosition = new Vector3(0, 0.095f, -0.004f);
         last.gameObject.SetActive(false);
         return new IronBootsPanel(panel, box, player, foot, velocity, arrowhead, ray, origin, feet, contact, arc,

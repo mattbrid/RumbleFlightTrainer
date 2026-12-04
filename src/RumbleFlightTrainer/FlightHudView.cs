@@ -30,7 +30,7 @@ internal sealed partial class FlightHudView : IDisposable
     private readonly Material[] dimStructureMaterials;
     private readonly Dictionary<StructureKey, int> structureColors = new();
     private readonly HashSet<StructureKey> displayedStructures = new();
-    private readonly Arrow totalArrow;
+    private readonly Arrow? totalArrow;
     private readonly Arrow? gravityArrow;
     private readonly Arrow[] branches = Array.Empty<Arrow>();
     private readonly List<Arrow> velocityArrows = new();
@@ -46,6 +46,11 @@ internal sealed partial class FlightHudView : IDisposable
     private readonly TextMeshPro status;
     private readonly HudPanelStyle physicsStyle;
     private readonly HudPanelStyle ironBootsStyle;
+    private readonly FlickDisplayStyle flickDisplayStyle;
+    private readonly HudPanelStyle slipBallStyle;
+    private readonly SlipBallOptions slipBallOptions;
+    // Placement scale for physics HUD features drawn in world space around the anchor, outside physicsRoot.
+    private float PhysicsPlacementScale => HudContactPlacement.Scale * physicsStyle.Scale;
     private Quaternion viewYaw = Quaternion.identity;
     private bool hasViewYaw;
 
@@ -57,10 +62,12 @@ internal sealed partial class FlightHudView : IDisposable
         GameObject Root, HudLine Rim, HudLine Dot,
         HudLine Face, HudLine Span);
 
-    public FlightHudView(bool showPerStructureImpulse, bool perStructureImpulseAtContact, bool showStructureVelocity,
+    public FlightHudView(bool showCombinedImpulse, bool showPerStructureImpulse, bool perStructureImpulseAtContact, bool showStructureVelocity,
         bool showNormalSpeed, bool showVelocityOnBreak, bool showNormalSpeedOnBreak, bool showPlayerVelocity,
         HudInstrumentSettings instruments, bool showPhysicsHud,
-        HudPanelStyle physicsStyle, HudPanelStyle ironBootsStyle, HudPaletteColors palette)
+        HudPanelStyle physicsStyle, HudPanelStyle ironBootsStyle, FlickDisplayStyle flickDisplayStyle,
+        HudPaletteColors palette, HudPanelStyle slipBallStyle,
+        SlipBallOptions slipBallOptions)
     {
         this.perStructureImpulseAtContact = perStructureImpulseAtContact;
         this.showStructureVelocity = showStructureVelocity;
@@ -69,26 +76,40 @@ internal sealed partial class FlightHudView : IDisposable
         this.showNormalSpeedOnBreak = showNormalSpeedOnBreak;
         this.physicsStyle = physicsStyle;
         this.ironBootsStyle = ironBootsStyle;
+        this.flickDisplayStyle = flickDisplayStyle;
+        this.slipBallStyle = slipBallStyle;
+        this.slipBallOptions = slipBallOptions;
         speedTapeStyle = instruments.SpeedTape;
         speedTapeOffset = HudInstrumentCatalog.Speed.PanelPosition(instruments.Get(HudInstrumentCatalog.Speed));
         climbRateStyle = instruments.ClimbRate;
         climbRateOffset = HudInstrumentCatalog.ClimbRate.PanelPosition(instruments.Get(HudInstrumentCatalog.ClimbRate));
+        altitudeStyle = instruments.Altitude;
+        altitudeOffset = HudInstrumentCatalog.Altitude.PanelPosition(instruments.Get(HudInstrumentCatalog.Altitude));
         xzLocationStyle = instruments.XzLocation;
         xzLocationOffset = HudInstrumentCatalog.XzLocation.PanelPosition(instruments.Get(HudInstrumentCatalog.XzLocation));
         showHeadingTape = instruments.Get(HudInstrumentCatalog.Heading).Enabled;
         headingStyle = instruments.Heading;
+        showHorizon = instruments.Get(HudInstrumentCatalog.Horizon).Enabled;
+        horizonStyle = instruments.Horizon;
+        pitchLadderStyle = instruments.PitchLadder;
+        bankAngleStyle = instruments.BankAngle;
+        showPitchLadder = instruments.Get(HudInstrumentCatalog.PitchLadder).Enabled;
+        showBankAngle = instruments.Get(HudInstrumentCatalog.BankAngle).Enabled;
+        elevationStyle = instruments.Elevation;
         this.showPhysicsHud = showPhysicsHud;
         flightPathStyle = instruments.FlightPath;
-        // Paths, projections and held circles draw inside the physics HUD only while it is on, whatever InPhysicsHud says.
+        // Paths and projections draw inside the physics HUD only while it is on, whatever InPhysicsHud says.
         heldStyle = instruments.Held with { InPhysicsHud = instruments.Held.InPhysicsHud && showPhysicsHud };
-        // The reticle and the path features are independent: each draws when its own setting is on.
-        showFlightPath = flightPathStyle.ShowReticle || flightPathStyle.ShowPredictedPath || flightPathStyle.ShowProjections;
-        showHeld = heldStyle.Show;
+        // The velocity reticles are separate from the path features and always draw in the world.
+        velocityStyle = instruments.Velocity;
+        showFlightPath = flightPathStyle.ShowPredictedPath || flightPathStyle.ShowProjections;
+        showHeld = heldStyle.ShowPredictedPath || velocityStyle.HeldShowReticle;
         try
         {
             anchor = Child(root.transform, "Physics HUD").transform;
             // Everything of the physics HUD hangs under this transform, so the HUD turns off as one. The Iron Boots diagram stays on the anchor.
             physicsRoot = Child(anchor, "Physics HUD contents").transform;
+            physicsRoot.localScale = Vector3.one * physicsStyle.Scale;
             instrumentAnchor = Child(root.transform, "Instruments").transform;
             root.SetActive(false);
             Shader shader = Shader.Find("Hidden/Internal-Colored");
@@ -102,7 +123,8 @@ internal sealed partial class FlightHudView : IDisposable
             dimStructureMaterials = palette.Structures.Select(color =>
                 ColorMaterial(shader, Color.Lerp(Color.black, ToColor(color), InactiveWireframeBrightness))).ToArray();
 
-            totalArrow = CreateArrow(physicsRoot, "Net impulse", hitbox, 0.0045f, DrawOrder.NetPush);
+            if (showCombinedImpulse)
+                totalArrow = CreateArrow(physicsRoot, "Net impulse", hitbox, 0.0045f, DrawOrder.NetPush);
             if (showPlayerVelocity)
                 playerVelocityArrow = CreateArrow(physicsRoot, "Player velocity", hitbox, 0.002f, DrawOrder.StructureVelocity);
             if (showPerStructureImpulse)
@@ -138,7 +160,9 @@ internal sealed partial class FlightHudView : IDisposable
         IReadOnlyList<HudHeldStructure>? held = null, Vector3? playerCenter = null,
         HitWarningMotion? playerPath = null, IPathWorld? pathWorld = null,
         Action<IReadOnlyList<HudHeldStructure>, PathOutputs, float>? predictedHits = null,
-        Func<HudHeldStructure, PathOutputs, int, float, float?>? impactFinder = null)
+        Func<HudHeldStructure, PathOutputs, int, float, float?>? impactFinder = null, ElevationHeights? elevation = null,
+        System.Numerics.Vector3 slipBallOffset = default, SlipBallDisplay? slipBall = null,
+        IReadOnlyList<FlickDisplayFrame>? flickDisplays = null, SlipBallSupport? slipSupport = null, SlipBallDisplay? attitudeFace = null)
     {
         Vector3 forward = headset.forward;
         var horizontal = new Vector3(forward.x, 0, forward.z);
@@ -160,7 +184,8 @@ internal sealed partial class FlightHudView : IDisposable
         instrumentAnchor.SetPositionAndRotation(defaultHudPosition, headset.rotation);
         Quaternion worldToView = Quaternion.Inverse(viewYaw);
         Quaternion bodyToView = worldToView * ToUnity(frame.BodyYaw);
-        AssignStructureColors(frame.Structures, frame.Breaks, showHeld || showFlightPath && flightPathStyle.ShowProjections ? held : null);
+        AssignStructureColors(frame.Structures, frame.Breaks, showHeld || showFlightPath && flightPathStyle.ShowProjections ? held : null,
+            flickDisplays);
         if (showPhysicsHud)
         {
             DrawStructureVelocities(frame, velocities, worldToView, bodyToView);
@@ -187,19 +212,27 @@ internal sealed partial class FlightHudView : IDisposable
             root.SetActive(true);
         if (speedTapeOffset is { } speedOffset)
             DrawSpeedTape(speedOffset, frame.Motion?.SpeedMetersPerSecond);
+        if (altitudeOffset is { } altitudePosition)
+            DrawAltitudeTape(altitudePosition, AltitudeOf(frame.Motion));
         if (climbRateOffset is { } climbOffset)
             DrawClimbRate(climbOffset, frame.Motion?.ClimbMetersPerSecond);
         if (xzLocationOffset is { } locationOffset)
             DrawXzLocation(locationOffset, frame.Motion?.WorldLocationMeters ?? default);
         if (showHeadingTape || headingStyle.ShowCompassLabels)
             DrawHeading(headset, forward);
+        if (showHorizon)
+            DrawHorizon(headset);
+        if (elevationStyle.Show && elevation is { } heights)
+            DrawElevationMarkers(heights);
         if (showFlightPath || showHeld || sceneImpacts.Count > 0)
             DrawProjections(playerCenter, showFlightPath && flightPathStyle.ShowProjections);
-        if (showFlightPath)
+        if (showFlightPath || velocityStyle.ShowReticle)
             DrawFlightPath(headset, frame.Motion, playerCenter, playerPath);
         if (showHeld)
             DrawHeldStructures(headset, held, playerCenter);
         DrawIronBoots(headset, defaultHudPosition, ironBootsOffset, ironBoots);
+        DrawSlipBall(headset, defaultHudPosition, slipBallOffset, slipBall);
+        DrawPitchAndBank(headset, attitudeFace, slipSupport);
     }
 
     private void DrawPlayerVelocity(HudMotionSample? motion, Quaternion worldToView, Vector3? capsuleCenter)
@@ -225,7 +258,8 @@ internal sealed partial class FlightHudView : IDisposable
 
     private void DrawImpulses(FlightHudFrame frame, Quaternion worldToView, Vector3? capsuleCenter)
     {
-        DrawPush(totalArrow, worldToView * ToUnity(frame.CombinedImpulseWorld));
+        if (totalArrow is { } total)
+            DrawPush(total, worldToView * ToUnity(frame.CombinedImpulseWorld));
         if (gravityArrow is { } gravity)
         {
             gravity.Root.localPosition = capsuleCenter.GetValueOrDefault();
@@ -256,12 +290,15 @@ internal sealed partial class FlightHudView : IDisposable
     }
 
     private void AssignStructureColors(HudStructureFrame[] structures, HudBreak[] breaks,
-        IReadOnlyList<HudHeldStructure>? held)
+        IReadOnlyList<HudHeldStructure>? held, IReadOnlyList<FlickDisplayFrame>? flickDisplays)
     {
         displayedStructures.Clear();
         if (held is not null)
             foreach (var item in held)
                 displayedStructures.Add(item.Key);
+        if (flickDisplays is not null)
+            foreach (var item in flickDisplays)
+                displayedStructures.Add(item.Structure);
         foreach (var structure in structures)
             displayedStructures.Add(structure.Key);
         foreach (var broken in breaks)
@@ -295,6 +332,8 @@ internal sealed partial class FlightHudView : IDisposable
     }
 
     private Material StructureMaterial(StructureKey key) => structureMaterials[structureColors[key]];
+
+    private Material DimStructureMaterial(StructureKey key) => dimStructureMaterials[structureColors[key]];
 
     private Arrow CreateArrow(Transform parent, string name, Material material, float width, DrawOrder order,
         bool badge = false)

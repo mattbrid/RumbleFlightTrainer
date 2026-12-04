@@ -10,6 +10,10 @@ internal sealed record IronBootsDiagram(Vector3 PlaneNormal, Vector2[] Section, 
     private const float DirectionTolerance = 1e-7f;
     private const float Width = 0.24f;
     private const float Height = 0.145f;
+    // The section plane may tilt at most this far from vertical (|normal.y| = sin of the tilt). A flatter plane, which happens when
+    // you ride a tilted structure with your feet near the height of its center, maps world height onto a nearly horizontal
+    // cut, so the diagram could draw you below the structure you stand on.
+    private const float MaxPlaneTiltSin = 0.7f;
 
     public static IronBootsDiagram? Build(IronBootsApproach approach, Vector3? previousPlaneNormal = null)
     {
@@ -115,6 +119,13 @@ internal sealed record IronBootsDiagram(Vector3 PlaneNormal, Vector2[] Section, 
         return float.IsFinite(length) && length > IronBootsAlignment.NormalizeEpsilon ? value / length : Vector3.Zero;
     }
 
+    private static Vector3 Horizontal(Vector3 value)
+    {
+        var flat = new Vector3(value.X, 0f, value.Z);
+        float length = flat.Length();
+        return float.IsFinite(length) && length > 1e-3f ? flat / length : Vector3.Zero;
+    }
+
     private static Vector3 Plane(Vector3 velocity, Vector3 toOrigin, Vector3? previous)
     {
         var normal = Vector3.Cross(velocity, toOrigin);
@@ -130,6 +141,16 @@ internal sealed record IronBootsDiagram(Vector3 PlaneNormal, Vector2[] Section, 
         }
 
         normal = Vector3.Normalize(normal);
+        if (MathF.Abs(normal.Y) > MaxPlaneTiltSin)
+        {
+            // Use the vertical plane along your horizontal travel (or toward the origin), so up in the diagram is up in the world.
+            // The arc then shows the angle as projected into that plane; the label keeps the game's true angle.
+            var along = Horizontal(velocity);
+            if (along == Vector3.Zero)
+                along = Horizontal(toOrigin);
+            if (along != Vector3.Zero)
+                normal = Vector3.Normalize(Vector3.Cross(along, Vector3.UnitY));
+        }
         if (previous is { } last)
             return Vector3.Dot(last, normal) >= 0 ? normal : -normal;
 

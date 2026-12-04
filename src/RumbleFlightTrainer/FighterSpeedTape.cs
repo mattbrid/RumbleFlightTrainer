@@ -27,11 +27,11 @@ internal static class FighterSpeedTape
 {
     public static Vector3 ConvertLegacyOffset(float x, float y, Vector3 mainHudOffset)
     {
-        // The previous renderer used a -0.32 m anchor plus the main HUD shift and valid personal offsets.
+        // The previous renderer used a -0.32 m anchor plus the main HUD shift and the personal offsets. Any finite offset carries over.
         var oldPosition = mainHudOffset + new Vector3(-0.32f + LegacyAxis(x), LegacyAxis(y), 0);
         return oldPosition - HudInstrumentCatalog.Speed.PanelAnchor!.Value;
 
-        static float LegacyAxis(float value) => value is >= -0.5f and <= 0.5f ? value : 0;
+        static float LegacyAxis(float value) => float.IsFinite(value) ? value : 0;
     }
     public const float MetresPerTick = 0.018f;
     private const int HalfWindowMps = 6;

@@ -16,6 +16,13 @@ internal sealed partial class StructureTelemetry
     private readonly Dictionary<StructureKey, List<HudNearbyCollider>> hudNearby = new();
     private readonly Dictionary<StructureKey, HudStructureVelocity> hudVelocities = new();
     private readonly Dictionary<(StructureKey Key, int ColliderId), HudMeshShape> hudMeshes = new();
+    // A structure collider keeps its shape for a pool lifetime, so the per-frame outline reads it once per lifetime.
+    private readonly Dictionary<(StructureKey Key, int ColliderId), ColliderShape> hudShapes = new();
+    // Which structure owns each collider the proximity query returns, by collider instance id. Colliders that belong to no
+    // structure (the floor, walls, players) are remembered too, so they are not searched up the hierarchy every frame.
+    private readonly Dictionary<int, Structure> hudOwners = new();
+    private readonly HashSet<int> hudNonStructures = new();
+    private const int HudOwnerCacheLimit = 1024;
     private readonly HashSet<StructureKey> destroyedHudKeys = new();
     private bool hudOverlapFailed;
 
@@ -24,10 +31,19 @@ internal sealed partial class StructureTelemetry
     public (IReadOnlyDictionary<StructureKey, List<HudNearbyCollider>> Geometry,
         IReadOnlyDictionary<StructureKey, HudStructureVelocity> Velocities, IReadOnlySet<StructureKey> HitWarnings)
         ReadNearbyHudStructures(bool showVelocity, bool showNormal, bool showHitWarning, float hitWarningPullForce, bool observeHeld = false,
-            double heldRetainSeconds = -1)
+            double heldRetainSeconds = -1, bool collect = true)
     {
         hudNearby.Clear();
         hudVelocities.Clear();
+        if (!collect)
+        {
+            // Nothing shown needs nearby structures. Keep the per-frame warning reset, which also decides whether the hold
+            // and flick hooks record modifier forces, and let go of cached outlines.
+            ResetHudHitWarnings(false, observeHeld);
+            hudMeshes.Clear();
+            hudShapes.Clear();
+            return (hudNearby, hudVelocities, hudHitWarnings);
+        }
         var center = body.worldCenterOfMass;
         bool sampleVelocity = showVelocity || showNormal;
         var playerVelocity = sampleVelocity ? body.linearVelocity : Vector3.zero;
@@ -43,7 +59,7 @@ internal sealed partial class StructureTelemetry
             var collider = hudOverlap![i];
             if (!ColliderActive(collider))
                 continue;
-            var structure = FindStructure(collider);
+            var structure = FindHudStructure(collider);
             if (structure == null || !structure.gameObject.activeInHierarchy ||
                 returned.Contains(structure.GetInstanceID()) || IsCaged(structure))
                 continue;
@@ -119,6 +135,9 @@ internal sealed partial class StructureTelemetry
         foreach (var identity in hudMeshes.Keys)
             if (!hudNearby.ContainsKey(identity.Key))
                 hudMeshes.Remove(identity);
+        foreach (var identity in hudShapes.Keys)
+            if (!hudNearby.ContainsKey(identity.Key))
+                hudShapes.Remove(identity);
 
         return (hudNearby, hudVelocities, hudHitWarnings);
 
@@ -274,6 +293,26 @@ internal sealed partial class StructureTelemetry
         return new HudNearbyCollider(collider.GetInstanceID(), new HudContactPlacement(origin, player, null));
     }
 
+    private Structure? FindHudStructure(Collider collider)
+    {
+        int id = collider.GetInstanceID();
+        if (hudNonStructures.Contains(id))
+            return null;
+        if (hudOwners.TryGetValue(id, out var cached) && cached != null)
+            return cached;
+        var structure = FindStructure(collider);
+        if (hudOwners.Count + hudNonStructures.Count >= HudOwnerCacheLimit)
+        {
+            hudOwners.Clear();
+            hudNonStructures.Clear();
+        }
+        if (structure == null)
+            hudNonStructures.Add(id);
+        else
+            hudOwners[id] = structure;
+        return structure;
+    }
+
     private HudPlayerCollider? ReadHudPlayerCollider(Collider? collider)
     {
         if (collider == null || !ColliderActive(collider))
@@ -323,7 +362,8 @@ internal sealed partial class StructureTelemetry
         int colliderId = collider.GetInstanceID();
         var attached = collider.attachedRigidbody;
         var frame = HudColliderFrame.From(Frame(ColliderPhysicsFrame(collider, attached)));
-        var shape = ReadShape(collider);
+        if (!hudShapes.TryGetValue((key, colliderId), out var shape))
+            hudShapes[(key, colliderId)] = shape = ReadShape(collider);
         if (shape is { Kind: "mesh", Convex: true, MeshBounds: { } bounds })
         {
             var identity = (key, colliderId);

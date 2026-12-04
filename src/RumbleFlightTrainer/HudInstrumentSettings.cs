@@ -8,19 +8,24 @@ internal readonly record struct ClimbRateStyle(HudRgb TextColor, float ValueFont
 
 internal readonly record struct XzLocationStyle(HudRgb TextColor, float ValueFontSize, float TextOutlineWidth);
 
-internal readonly record struct FlightPathStyle(HudRgb LineColor, float LineWidth, float LineOutlineWidth, float SizeMeters,
-    float DistanceMeters, bool ShowReticle, bool ShowPredictedPath, float PredictedPathSeconds,
+internal readonly record struct FlightPathStyle(bool ShowPredictedPath, float PredictedPathSeconds,
     float PathWidth, float PathOutlineWidth, bool ShowPlayerProjections, bool ShowStructureProjections, float ProjectionIntervalSeconds,
-    float ProjectionLineScale, float ProjectionOutlineScale, float ProjectionOpacity)
+    float ProjectionLineScale, float ProjectionOutlineScale, float ProjectionOpacity, int PredictionIntervalTicks = 1)
 {
     // Either kind of projection switches the periodic copies on.
     public bool ShowProjections => ShowPlayerProjections || ShowStructureProjections;
 }
 
-// Colors come from each structure's physics HUD color.
-internal readonly record struct HeldStructureStyle(bool Show, float LineWidth, float LineOutlineWidth, float SizeMeters,
-    float DistanceMeters, bool ShowReticle, bool ShowPredictedPath, float PredictedPathSeconds,
+// Held-structure paths from the Flight Path tab. Colors come from each structure's physics HUD color. HoldSeconds is the
+// tracking window for held and flicked structures, which the held velocity circles share.
+internal readonly record struct HeldStructureStyle(bool ShowPredictedPath, float PredictedPathSeconds,
     float PathWidth, float PathOutlineWidth, float HoldSeconds, bool InPhysicsHud);
+
+// The Velocity tab: your velocity reticle and the circles on held structures' velocity. They always draw in the world, never
+// in the physics HUD, and no Flight Path setting changes them.
+internal readonly record struct VelocityReticleStyle(HudRgb LineColor, float LineWidth, float LineOutlineWidth, float SizeMeters,
+    float DistanceMeters, bool ShowReticle, float HeldLineWidth, float HeldLineOutlineWidth, float HeldSizeMeters,
+    float HeldDistanceMeters, bool HeldShowReticle);
 
 internal readonly record struct HeadingTextStyle(HudRgb Color, float ValueSize, float OutlineWidth);
 internal readonly record struct HeadingTapeStyle(HeadingTextStyle Text, float TickSize, HudRgb LineColor,
@@ -33,8 +38,12 @@ internal sealed class HudInstrumentSettings
 
     private HudInstrumentSettings(Dictionary<HudInstrumentDefinition, HudInstrumentOptions> options,
         HudInstrumentInputs requiredInputs, SpeedTapeStyle speedTape, ClimbRateStyle climbRate, XzLocationStyle xzLocation,
-        HeadingTapeStyle heading, FlightPathStyle flightPath, HeldStructureStyle held)
+        HeadingTapeStyle heading, FlightPathStyle flightPath, HeldStructureStyle held, VelocityReticleStyle velocity,
+        AltitudeTapeStyle altitude, HorizonStyle horizon, ElevationMarkerStyle elevation, PitchLadderStyle pitchLadder,
+        BankAngleStyle bankAngle)
     {
+        PitchLadder = pitchLadder;
+        BankAngle = bankAngle;
         this.options = options;
         RequiredInputs = requiredInputs;
         SpeedTape = speedTape;
@@ -43,6 +52,10 @@ internal sealed class HudInstrumentSettings
         Heading = heading;
         FlightPath = flightPath;
         Held = held;
+        Velocity = velocity;
+        Altitude = altitude;
+        Horizon = horizon;
+        Elevation = elevation;
     }
 
     public HudInstrumentInputs RequiredInputs { get; }
@@ -52,6 +65,12 @@ internal sealed class HudInstrumentSettings
     public HeadingTapeStyle Heading { get; }
     public FlightPathStyle FlightPath { get; }
     public HeldStructureStyle Held { get; }
+    public VelocityReticleStyle Velocity { get; }
+    public HorizonStyle Horizon { get; }
+    public AltitudeTapeStyle Altitude { get; }
+    public ElevationMarkerStyle Elevation { get; }
+    public PitchLadderStyle PitchLadder { get; }
+    public BankAngleStyle BankAngle { get; }
 
     public HudInstrumentOptions Get(HudInstrumentDefinition definition) => options[definition];
 
@@ -65,6 +84,11 @@ internal sealed class HudInstrumentSettings
         HeadingTapeStyle heading = default;
         FlightPathStyle flightPath = default;
         HeldStructureStyle held = default;
+        HorizonStyle horizon = default;
+        AltitudeTapeStyle altitude = default;
+        ElevationMarkerStyle elevation = default;
+        PitchLadderStyle pitchLadder = default;
+        BankAngleStyle bankAngle = default;
 
         // The Flight Path tab used to hold the velocity reticles too, with one Enabled switch and a ShowHeldStructures switch over
         // both features. The reticle settings now live on the Velocity tab, and the two features no longer share a switch. Saved
@@ -97,7 +121,7 @@ internal sealed class HudInstrumentSettings
         bool showReticle = false, showPredictedPath = false, showPlayerProjections = false, showStructureProjections = false;
         bool heldShowReticle = false, heldShowPredictedPath = false;
         float predictedSeconds = 0f, pathWidth = 0f, pathOutline = 0f, projectionInterval = 0f, projectionLineScale = 0f,
-            projectionOutlineScale = 0f, projectionOpacity = 0f;
+            projectionOutlineScale = 0f, projectionOpacity = 0f, predictionTicks = 1f;
         float heldPredictedSeconds = 0f, heldPathWidth = 0f, heldPathOutline = 0f, heldSeconds = 0f;
         bool inPhysicsHud = false;
         HudRgb reticleColor = default;
@@ -106,13 +130,28 @@ internal sealed class HudInstrumentSettings
         foreach (var definition in HudInstrumentCatalog.Definitions)
         {
             var category = preferences.Instruments[definition];
+            // The Pitch Ladder and Bank Angle tabs are read in PitchBankSettings.cs.
+            if (definition == HudInstrumentCatalog.PitchLadder)
+            {
+                pitchLadder = PitchBankSettings.ReadLadder(category, preferences.LegacyPitchBank, logger);
+                values.Add(definition, new HudInstrumentOptions(pitchLadder.Enabled, Vector3.Zero));
+                continue;
+            }
+            if (definition == HudInstrumentCatalog.BankAngle)
+            {
+                bankAngle = PitchBankSettings.ReadBank(category, preferences.LegacyPitchBank, logger);
+                values.Add(definition, new HudInstrumentOptions(bankAngle.Enabled, bankAngle.OffsetMeters));
+                continue;
+            }
             bool removedLegacyColor = false;
             bool isSpeed = definition == HudInstrumentCatalog.Speed;
             bool isXzLocation = definition == HudInstrumentCatalog.XzLocation;
             bool isHeading = definition == HudInstrumentCatalog.Heading;
             bool isFlightPath = definition == HudInstrumentCatalog.FlightPath;
             bool isVelocity = definition == HudInstrumentCatalog.Velocity;
-            // Flight Path and Velocity have no switch of their own: each feature on them has its own.
+            bool isAltitude = definition == HudInstrumentCatalog.Altitude;
+            // Flight Path and Velocity have no switch of their own: each feature on them has its own. Altitude's Enabled switch
+            // belongs to the tape; the elevation markers on that tab read their own switch below.
             bool hasSwitch = !isFlightPath && !isVelocity;
             bool enabled = !hasSwitch || ReadSwitch(category, "Enabled", false, false, "Show this instrument when the flight HUD is on.");
             bool isClimbRate = definition == HudInstrumentCatalog.ClimbRate;
@@ -132,6 +171,9 @@ internal sealed class HudInstrumentSettings
                         description: "Show the vertical line when the scale is visible.").Value
                 };
             }
+
+            // The Altitude tab's own settings live in HudInstrumentSettings.Altitude.cs.
+            var altitudeSwitches = isAltitude ? AltitudeSettings.ReadSwitches(category) : default;
 
             Vector3 offset = definition.PanelAnchor.HasValue ? ReadPlacement(category, definition, legacyMainOffset) : Vector3.Zero;
             if (hasSwitch)
@@ -155,6 +197,8 @@ internal sealed class HudInstrumentSettings
                         "Black outline for all speed labels. Zero hides it.", 2)
                 };
             }
+            if (isAltitude)
+                altitude = AltitudeSettings.ReadStyle(category, altitudeSwitches, logger);
             if (isClimbRate)
             {
                 climbRate = new ClimbRateStyle(
@@ -173,12 +217,12 @@ internal sealed class HudInstrumentSettings
             }
             if (isHeading)
             {
-                var legacy = MelonPreferences.CreateCategory("RumbleFlightTrainer_Instrument_compassLabels", is_hidden: true);
+                var legacy = preferences.Category("RumbleFlightTrainer_Instrument_compassLabels", "Compass labels", isHidden: true);
                 bool showCompass = ReadSwitch(category, "ShowCompassLabels", Legacy("Enabled", false), false,
                     "Show compass directions with the tape or the nearest direction when the tape is off.");
-                float offsetY = category.ReadStepper("OffsetY", FighterHeading.VerticalOffset, "Move up or down in metres.", logger);
-                float offsetZ = category.ReadStepper("OffsetZ", FighterHeading.DepthOffset,
-                    "Move farther from or closer to the headset in metres.", logger);
+                float offsetY = category.ReadOffset("OffsetY", FighterHeading.VerticalOffset, "Move up or down in metres.");
+                float offsetZ = category.ReadOffset("OffsetZ", FighterHeading.DepthOffset,
+                    "Move farther from or closer to the headset in metres.");
                 float width = category.ReadStepper("WidthMeters", FighterHeading.WidthMeters,
                     "Physical width of the scrolling scale in metres.", logger);
                 var oldWidth = category.Entry("WidthDegrees", 60f, "Previous angular width.", is_hidden: true).Value;
@@ -206,6 +250,8 @@ internal sealed class HudInstrumentSettings
 
                 T Legacy<T>(string key, T fallback) => legacy.Entry(key, fallback, "", is_hidden: true).Value;
             }
+            if (definition == HudInstrumentCatalog.Horizon)
+                horizon = HorizonStyle.Read(category, logger);
             if (isFlightPath)
             {
                 showPredictedPath = ReadSwitch(category, "ShowPredictedPath", false, false,
@@ -236,6 +282,8 @@ internal sealed class HudInstrumentSettings
                     "Multiplier on the predicted-path outline width for projection lines drawn in the world.", 1);
                 projectionOpacity = ReadNumber("ProjectionOpacity", FighterFlightPath.ProjectionOpacity,
                     "Opacity of the wireframe projections, outline included. 1 is solid.", 2);
+                predictionTicks = ReadNumber("PredictionIntervalTicks", FighterFlightPath.PredictionTicks,
+                    "Physics ticks between runs of the path and projection prediction (1 to 5). 1 runs it every tick. Higher values save time; the paths keep following you but change shape less often.", 0);
                 heldShowPredictedPath = ReadSwitch(category, "HeldShowPredictedPath", false, false,
                     "Draw a line along each held structure's predicted path.");
                 if (!oldEnabled || !oldHeldShow)
@@ -247,7 +295,7 @@ internal sealed class HudInstrumentSettings
                 heldPathOutline = ReadThickness("HeldPathLineOutlineThickness", FighterFlightPath.PathOutline,
                     "Black outline on each side of a held-structure path in mm. Zero hides it.");
                 heldSeconds = ReadNumber("HeldStructureSeconds", FighterFlightPath.HeldSeconds,
-                    "Seconds a structure stays after the hold or flick ends. Zero hides it at once.", 1);
+                    "Seconds a structure stays after the hold or flick ends, for its path, its velocity circle and its outline in the physics HUD. Zero hides it at once.", 1);
                 inPhysicsHud = ReadInPhysicsHud();
             }
             if (isVelocity)
@@ -271,7 +319,15 @@ internal sealed class HudInstrumentSettings
                 heldDistance = ReadNumber("HeldDistanceMeters", FighterFlightPath.DistanceMeters,
                     "Distance from a held structure to its circle in metres.", 1, oldHeldDistance);
                 heldShowReticle = ReadSwitch(category, "HeldShowReticle", oldHeldReticle && oldEnabled && oldHeldShow, false,
-                    "Draw a circle on each held structure's velocity.");
+                    "Draw a circle on each held structure's velocity. It always draws in the world, never in the physics HUD.");
+            }
+            if (isAltitude)
+            {
+                // After the tape's settings, so the markers' group follows the tape on the tab. The tab's Enabled (in `values`)
+                // stays the tape's; the markers need the motion sample too, so either one requests it.
+                elevation = ElevationMarkerSettings.Read(category, logger);
+                if (elevation.Show)
+                    inputs |= definition.Inputs;
             }
             if (hasSwitch && enabled)
                 inputs |= definition.Inputs;
@@ -350,12 +406,14 @@ internal sealed class HudInstrumentSettings
             inputs |= HudInstrumentCatalog.FlightPath.Inputs;
         if (reticleOn)
             inputs |= HudInstrumentCatalog.Velocity.Inputs;
-        flightPath = new FlightPathStyle(reticleColor, reticleWidth, reticleOutline, reticleSize, reticleDistance, showReticle,
-            showPredictedPath, predictedSeconds, pathWidth, pathOutline, showPlayerProjections, showStructureProjections, projectionInterval, projectionLineScale,
-            projectionOutlineScale, projectionOpacity);
-        held = new HeldStructureStyle(heldShowReticle || heldShowPredictedPath, heldWidth, heldOutline, heldSize, heldDistance,
-            heldShowReticle, heldShowPredictedPath, heldPredictedSeconds, heldPathWidth, heldPathOutline, heldSeconds, inPhysicsHud);
-        return new HudInstrumentSettings(values, inputs, speedTape, climbRate, xzLocation, heading, flightPath, held);
+        flightPath = new FlightPathStyle(showPredictedPath, predictedSeconds, pathWidth, pathOutline, showPlayerProjections, showStructureProjections, projectionInterval, projectionLineScale,
+            projectionOutlineScale, projectionOpacity, Math.Clamp((int)MathF.Round(predictionTicks), 1, 5));
+        held = new HeldStructureStyle(heldShowPredictedPath, heldPredictedSeconds, heldPathWidth, heldPathOutline, heldSeconds,
+            inPhysicsHud);
+        var velocity = new VelocityReticleStyle(reticleColor, reticleWidth, reticleOutline, reticleSize, reticleDistance, showReticle,
+            heldWidth, heldOutline, heldSize, heldDistance, heldShowReticle);
+        return new HudInstrumentSettings(values, inputs, speedTape, climbRate, xzLocation, heading, flightPath, held, velocity,
+            altitude, horizon, elevation, pitchLadder, bankAngle);
     }
 
     private static Vector3 ReadPlacement(MelonPreferences_Category category, HudInstrumentDefinition definition,

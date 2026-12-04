@@ -25,6 +25,13 @@ internal sealed partial class FlightHudView
     }
 
     private Material? projectionWarningOutline;
+    private Transform? projectionRoot;
+    private int projectionTick = int.MinValue;
+    private bool projectionStale = true;
+    private System.Numerics.Vector3 projectionReference;
+
+    private Transform ProjectionRoot => projectionRoot ??= Child(root.transform, "Projections").transform;
+    private Vector3[] placeScratch = new Vector3[64];
 
     // Wireframe copies of each structure (and of the player capsule in the physics HUD) along the predicted paths, using the
     // same collider outlines the physics HUD draws. The nearest copy sits a fraction of the interval ahead and moves one tick
@@ -34,16 +41,31 @@ internal sealed partial class FlightHudView
     // view. In the physics HUD the copies are scaled down around the capsule.
     private void DrawProjections(Vector3? playerCenter, bool periodic)
     {
+        // The copies come from the scene timeline (see FlightHudView.SceneBlend.cs). The lines are rewritten once per physics tick:
+        // in the world they stay put between ticks, and in the physics HUD their parent follows the HUD and your smoothed position
+        // every frame, so they move with you without rewriting every line.
+        var parent = ProjectionRoot;
+        bool hud = heldStyle.InPhysicsHud;
+        bool timeline = sceneOutputs is not null && currentRun is not null && sceneSeconds > 0f;
+        if (hud)
+            parent.position = anchor.position +
+                (timeline ? ToUnity((projectionReference - SmoothPlayer(0f)) * PhysicsPlacementScale) : Vector3.zero);
+        int tick = PhysicsTick();
+        if (tick == projectionTick && !projectionStale)
+            return;
+        projectionTick = tick;
+        projectionStale = false;
+
         int used = 0;
-        if (sceneOutputs is { } outputs && playerCenter is { } center && sceneSeconds > 0f)
+        if (timeline && sceneOutputs is { } outputs && currentRun is { } run)
         {
-            bool hud = heldStyle.InPhysicsHud;
             // The simulation always covers you and every structure (impacts need all of it); what is drawn follows the projection
             // switches: ShowPlayerProjections for your capsule copy, ShowStructureProjections for the structure copies and their crosses.
             bool showPlayerCopy = flightPathStyle.ShowPlayerProjections;
             bool showStructureCopies = flightPathStyle.ShowStructureProjections;
             int samples = outputs.Player.Length;
-            var origin = ToNumerics(center);
+            var origin = SmoothPlayer(0f);
+            projectionReference = origin;
             if (periodic)
             {
                 float interval = Mathf.Max(0.05f, flightPathStyle.ProjectionIntervalSeconds);
@@ -52,26 +74,20 @@ internal sealed partial class FlightHudView
                 float first = Mathf.Max(ModifierPathModel.StepSeconds, interval - Mathf.Floor(elapsed / ModifierPathModel.StepSeconds) * ModifierPathModel.StepSeconds);
                 for (float time = first; time <= sceneSeconds + 1e-4f; time += interval)
                 {
-                    float position01 = Mathf.Clamp(time / sceneSeconds * (samples - 1), 0f, samples - 1);
-                    int low = Mathf.Min(Mathf.FloorToInt(position01), samples - 2);
-                    float blend = position01 - low;
-                    var capsuleCenter = origin + System.Numerics.Vector3.Lerp(outputs.Player[low], outputs.Player[low + 1], blend);
+                    var capsuleCenter = SmoothPlayer(time);
                     if (hud && showPlayerCopy)
                         Place(CapsuleWire, capsuleCenter, System.Numerics.Quaternion.Identity, hitbox, ref used, origin);
 
                     for (int i = 0; i < sceneBodies.Count && showStructureCopies; i++)
                     {
-                        // Each path has its own length (a released structure's window, or its impact), so copies stop where it stops.
-                        float end = i < sceneHorizons.Count ? sceneHorizons[i] : sceneSeconds;
-                        if (time > end + 1e-4f || end < 0.04f)
-                            continue;
-                        float own = Mathf.Clamp(time / end * (samples - 1), 0f, samples - 1);
-                        int ownLow = Mathf.Min(Mathf.FloorToInt(own), samples - 2);
-                        float ownBlend = own - ownLow;
-                        int nearest = ownBlend < 0.5f ? ownLow : ownLow + 1;
                         var body = sceneBodies[i];
-                        var position = body.Center + System.Numerics.Vector3.Lerp(outputs.Structures[i][ownLow], outputs.Structures[i][ownLow + 1], ownBlend);
-                        var rotation = System.Numerics.Quaternion.Slerp(outputs.Rotations[i][ownLow], outputs.Rotations[i][ownLow + 1], ownBlend);
+                        // Each path has its own length (a released structure's window, or its impact), so copies stop where it stops.
+                        if (!SmoothStructure(body.Key, time, out var position, out var rotation, out float remaining) ||
+                            time > remaining + 1e-4f || remaining < 0.04f)
+                            continue;
+                        float end = i < sceneHorizons.Count ? sceneHorizons[i] : sceneSeconds;
+                        float own = Mathf.Clamp((time + Time.time - run.Time) / Mathf.Max(end, 1e-3f) * (samples - 1), 0f, samples - 1);
+                        int nearest = Mathf.Min(Mathf.RoundToInt(own), samples - 1);
                         var wire = body.Wire ?? FallbackWire(body);
                         var material = structureColors.ContainsKey(body.Key) ? StructureMaterial(body.Key) : hitbox;
                         bool warning = i < sceneImpacts.Count && sceneImpacts[i] is not null;
@@ -83,7 +99,8 @@ internal sealed partial class FlightHudView
                 }
             }
 
-            // A predicted impact is always shown: the structure where it will hit, and a cross where it meets the player.
+            // A predicted impact is always shown: the structure where it will hit, and a cross where it meets the player. Both are
+            // fixed points in the world from the run that found them.
             for (int i = 0; i < sceneBodies.Count && i < sceneImpacts.Count; i++)
             {
                 if (sceneImpacts[i] is not { } impact)
@@ -95,7 +112,7 @@ internal sealed partial class FlightHudView
                 Place(wire, position, impact.StructureRotation, material, ref used, hud ? origin : null, warning: true);
                 if (impact.Player)
                 {
-                    var capsuleCenter = origin + impact.PlayerOffset;
+                    var capsuleCenter = run.Center + impact.PlayerOffset;
                     Place(ContactCross, ContactPoint(capsuleCenter, position), System.Numerics.Quaternion.Identity, material,
                         ref used, hud ? origin : null, warning: true);
                 }
@@ -139,10 +156,11 @@ internal sealed partial class FlightHudView
             var line = ghost.Lines[s];
             line.Material = ProjectionMaterial(material);
             var strip = wire[s];
-            if (line.PositionCount != strip.Length)
-                line.PositionCount = strip.Length;
+            if (placeScratch.Length < strip.Length)
+                placeScratch = new Vector3[strip.Length];
             for (int i = 0; i < strip.Length; i++)
-                line.SetPosition(i, ProjectionPoint(position + System.Numerics.Vector3.Transform(strip[i], rotation), hudOrigin));
+                placeScratch[i] = ProjectionPoint(position + System.Numerics.Vector3.Transform(strip[i], rotation), hudOrigin);
+            line.SetPositions(placeScratch, strip.Length);
             line.Enabled = true;
         }
         for (int s = wire.Length; s < ghost.Lines.Count; s++)
@@ -180,7 +198,7 @@ internal sealed partial class FlightHudView
     private Vector3 ProjectionPoint(System.Numerics.Vector3 world, System.Numerics.Vector3? hudOrigin)
     {
         if (hudOrigin is { } reference)
-            return anchor.position + ToUnity((world - reference) * HudContactPlacement.Scale);
+            return ToUnity((world - reference) * PhysicsPlacementScale);
         return ToUnity(world);
     }
 
@@ -191,14 +209,14 @@ internal sealed partial class FlightHudView
         float outline;
         if (heldStyle.InPhysicsHud)
         {
-            line = Line(root.transform, "Projection", ProjectionMaterial(material), 0.0016f, DrawOrder.Wireframe, points);
+            line = Line(ProjectionRoot, "Projection", ProjectionMaterial(material), 0.0016f, DrawOrder.Wireframe, points);
             outline = physicsStyle.LineOutlineThicknessMeters;
         }
         else
         {
             // In the world the HUD's stroke is too thin to see, so the path width is scaled up. The outline scales separately.
             outline = flightPathStyle.PathOutlineWidth * flightPathStyle.ProjectionOutlineScale;
-            line = Line(root.transform, "Projection", ProjectionMaterial(material),
+            line = Line(ProjectionRoot, "Projection", ProjectionMaterial(material),
                 flightPathStyle.PathWidth * flightPathStyle.ProjectionLineScale, outline, DrawOrder.Wireframe, points);
         }
         // The black border fades with the stroke.

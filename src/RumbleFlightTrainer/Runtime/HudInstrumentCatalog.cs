@@ -27,18 +27,34 @@ internal static class HudInstrumentCatalog
     public static readonly HudInstrumentDefinition ClimbRate = new("climbRate", "Climb/Sink",
         new Vector3(0.43f, -0.175f, 0), HudInstrumentInputs.PlayerMotion);
 
+    // Mirrors the speed tape on the right of the HUD, above Climb/Sink. Its Enabled switch and placement belong to the tape;
+    // the elevation markers on the same tab have their own switch and offsets.
+    public static readonly HudInstrumentDefinition Altitude = new("altitude", "Altitude",
+        new Vector3(0.42f, 0.10f, 0), HudInstrumentInputs.PlayerMotion);
+
     public static readonly HudInstrumentDefinition XzLocation = new("xzLocation", "X/Z Location",
         new Vector3(-0.38f, -0.16f, 0), HudInstrumentInputs.PlayerMotion);
 
     public static readonly HudInstrumentDefinition Heading = new("heading", "Heading", null, HudInstrumentInputs.None);
+
+    // Drawn from the headset pose alone, so it needs no motion sample.
+    public static readonly HudInstrumentDefinition Horizon = new("artificialHorizon", "Horizon", null, HudInstrumentInputs.None);
 
     // Flight Path holds the path prediction (paths, projections and impact copies). Velocity holds the velocity reticles.
     public static readonly HudInstrumentDefinition FlightPath = new("flightPath", "Flight Path", null, HudInstrumentInputs.PlayerMotion);
 
     public static readonly HudInstrumentDefinition Velocity = new("velocity", "Velocity", null, HudInstrumentInputs.PlayerMotion);
 
+    // Pitch and bank of the face you stand on (or the contact-impulse fallback), each on its own tab. The ladder is drawn in the world
+    // like the horizon; the bank scale sits below the HUD center, under the physics HUD and above the bottom readouts.
+    public static readonly HudInstrumentDefinition PitchLadder = new("pitchLadder", "Pitch", null, HudInstrumentInputs.None);
+
+    public static readonly HudInstrumentDefinition BankAngle = new("bankAngle", "Bank", new Vector3(0f, -0.185f, 0f),
+        HudInstrumentInputs.None);
+
+    // Tab order. The tapes (Speed, Heading, Altitude) sit together, ahead of the Horizon.
     public static IReadOnlyList<HudInstrumentDefinition> Definitions { get; } =
-        Array.AsReadOnly(new[] { FlightPath, Speed, Heading, ClimbRate, XzLocation, Velocity });
+        Array.AsReadOnly(new[] { FlightPath, Speed, Heading, Altitude, Horizon, PitchLadder, BankAngle, ClimbRate, XzLocation, Velocity });
 }
 
 internal static class FighterHeading
@@ -47,8 +63,9 @@ internal static class FighterHeading
     public const int DirectionInterval = 45;
     public static readonly HudFloatSetting WidthMeters = new(1.00f, 0.35f, 1.50f);
     public static readonly HudFloatSetting AngularSpanDegrees = new(0f, 0f, 140f);
-    public static readonly HudFloatSetting VerticalOffset = new(0f, -0.3f, 0.3f);
-    public static readonly HudFloatSetting DepthOffset = new(0f, -0.4f, 0.6f);
+    // Default placement offsets. Offsets have no range: any saved value is kept.
+    public const float VerticalOffset = 0f;
+    public const float DepthOffset = 0f;
 
     public static float HalfSpan(float halfWidth, float depth, float angularSpan) =>
         angularSpan > 0f ? angularSpan / 2f : MathF.Atan2(halfWidth, depth) * (180f / MathF.PI);
@@ -88,6 +105,7 @@ internal static class FighterFlightPath
     public static readonly HudFloatSetting PathSeconds = new(1f, 0.2f, 3f);
     public const int PathSamples = 24;
     public static readonly HudFloatSetting ProjectionInterval = new(0.5f, 0.1f, 1f);
+    public static readonly HudFloatSetting PredictionTicks = new(1f, 1f, 5f);
     public static readonly HudFloatSetting ProjectionOpacity = new(0.5f, 0.05f, 1f);
     public static readonly HudFloatSetting ProjectionLineScale = new(3f, 1f, 10f);
     public static readonly HudFloatSetting ProjectionOutlineScale = new(2f, 0f, 10f);
