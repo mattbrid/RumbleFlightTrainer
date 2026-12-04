@@ -40,6 +40,12 @@ Predicted paths for you and for structures you hold, flick or have just released
 
 Speed, altitude, heading, climb/sink and X/Z location readouts, an artificial horizon line, elevation markers for the map's floor and ceiling, velocity reticles that point along your direction of travel, and a pitch ladder and bank scale that read the tilt of the structure face you stand on. Each one can be turned on by itself, so you can add a reference only when you need it.
 
+## Credits
+
+- [FlightHud](https://github.com/frodare/FlightHud) by frodare
+- [SaccFlightAndVehicles](https://github.com/Sacchan-VRC/SaccFlightAndVehicles) by Sacchan
+- [Arcade Aircraft Physics](https://github.com/zarrar3d/ArcadeAircraftPhysics) by zarrar3d
+
 <!-- package-readme-end -->
 
 ## Settings reference
