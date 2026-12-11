@@ -16,8 +16,8 @@ internal sealed class FlightGameHooks : IDisposable
     private readonly List<MethodBase> methods = new();
     private static StructureTelemetry? Active => FlightRuntime.ActiveTelemetry;
     // Whether the collision callbacks the break timeline relies on could be hooked.
-    public bool StructureCollisionProbeInstalled { get; }
-    public bool EnvironmentCollisionProbeInstalled { get; }
+    public bool StructureCollisionProbeInstalled { get; private set; }
+    public bool EnvironmentCollisionProbeInstalled { get; private set; }
 
     private static FlightGameHooks? shared;
 
@@ -27,9 +27,46 @@ internal sealed class FlightGameHooks : IDisposable
     public static FlightGameHooks Install(MelonLogger.Instance logger) =>
         shared ??= new FlightGameHooks(logger, observeModifiers: true, flickDisplay: true);
 
+    private enum HookState { Ok, Degraded, Failed }
+    private sealed record HookStatus(string Name, string Feature, HookState State, string? Detail);
+    private readonly List<HookStatus> status = new();
+    private TimeSpan lookupTime;
+
+    // What each hook feeds, for the startup compatibility summary.
+    private static readonly Dictionary<string, string> Features = new()
+    {
+        [nameof(FetchPostfix)] = "structure tracking",
+        [nameof(ReturnPrefix)] = "structure tracking",
+        [nameof(KillPrefix)] = "structure tracking",
+        [nameof(HoldPrefix)] = "hold and flick tracking",
+        [nameof(FlickPrefix)] = "hold and flick tracking",
+        [nameof(HoldStepPrefix)] = "hold force prediction",
+        [nameof(FlickStepPrefix)] = "Flick Display and flick force prediction",
+        [nameof(PlayerHitPrefix)] = "player hit scoring",
+        [nameof(PlayerHitScorePostfix)] = "player hit scoring",
+        [nameof(RegisterCombatEventPrefix)] = "player hit scoring",
+        [nameof(HitHealthPrefix)] = "health changes from hits",
+        [nameof(BelowHealthPrefix)] = "health changes from hits from beneath",
+        [nameof(JumpHealthPrefix)] = "health changes from jumps on structures",
+        [nameof(RemoteJumpHealthPrefix)] = "health changes from remote jumps on structures",
+        [nameof(StructureCollisionPrefix)] = "structure collisions in the break timeline",
+        [nameof(EnvironmentEnterPrefix)] = "environment collisions in the break timeline",
+        [nameof(EnvironmentStayPrefix)] = "environment collisions in the break timeline",
+    };
+
+    private void Record(string hook, string name, HookState state, string? detail) =>
+        status.Add(new HookStatus(name, Features.TryGetValue(hook, out var feature) ? feature : hook, state, detail));
+
     private FlightGameHooks(MelonLogger.Instance logger, bool observeModifiers, bool flickDisplay)
     {
         this.logger = logger;
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        InstallHooks(observeModifiers, flickDisplay);
+        LogSummary(started.Elapsed);
+    }
+
+    private void InstallHooks(bool observeModifiers, bool flickDisplay)
+    {
         Patch(typeof(Structure), nameof(Structure.OnFetchFromPool), nameof(FetchPostfix), postfix: true);
         Patch(typeof(Structure), nameof(Structure.OnReturnToPool), nameof(ReturnPrefix));
         Patch(typeof(Structure), nameof(Structure.Kill), nameof(KillPrefix));
@@ -42,13 +79,18 @@ internal sealed class FlightGameHooks : IDisposable
             finalizer: nameof(PlayerHitFinalizer));
         Patch(typeof(CombatManager), nameof(CombatManager.GetPjotrVelocityFactor), nameof(PlayerHitScorePostfix), postfix: true);
         Patch(typeof(CombatManager), nameof(CombatManager.RegisterCombatEvent), nameof(RegisterCombatEventPrefix));
-        hitRoutine = PatchRoutine("__c__DisplayClass91_0", "__ProcessPlayerHitEvent_g__MasterClient_0_d", 1, 3, nameof(HitHealthPrefix));
-        belowRoutine = PatchRoutine("__c__DisplayClass93_0", "__ProcessPlayerHitFromBeneathEvent_g__MasterClient_0_d", 0, 2,
-            nameof(BelowHealthPrefix));
-        jumpRoutine = PatchRoutine("__c__DisplayClass96_0", "__ProcessJumpOnStructureEvent_g__MasterClient_0_d", 0, 2,
-            nameof(JumpHealthPrefix));
-        remoteJumpRoutine = PatchRoutine("__c__DisplayClass96_0", "__ProcessJumpOnStructureEvent_g__RemoteClient_1_d", 1, 2,
-            nameof(RemoteJumpHealthPrefix));
+        // The routines are found by the name the game compiled them with, because RUMBLE updates renumber the closure
+        // classes and binding generators rename the routines. The older lookup, by the event the closure holds and the
+        // routine's position in it, is the fallback and a cross-check.
+        static bool HasGuardStone(Type closure) => closure.GetProperty("activeGuardStone") is not null;
+        hitRoutine = PatchRoutine("ProcessPlayerHitEvent", "MasterClient", "playerHitEvent", HasGuardStone,
+            "__ProcessPlayerHitEvent_g__MasterClient_0_d", 1, 3, nameof(HitHealthPrefix));
+        belowRoutine = PatchRoutine("ProcessPlayerHitFromBeneathEvent", "MasterClient", "playerHitEvent", closure => !HasGuardStone(closure),
+            "__ProcessPlayerHitFromBeneathEvent_g__MasterClient_0_d", 0, 2, nameof(BelowHealthPrefix));
+        jumpRoutine = PatchRoutine("ProcessJumpOnStructureEvent", "MasterClient", "jumpOnStructureEvent", _ => true,
+            "__ProcessJumpOnStructureEvent_g__MasterClient_0_d", 0, 2, nameof(JumpHealthPrefix));
+        remoteJumpRoutine = PatchRoutine("ProcessJumpOnStructureEvent", "RemoteClient", "jumpOnStructureEvent", _ => true,
+            "__ProcessJumpOnStructureEvent_g__RemoteClient_1_d", 1, 2, nameof(RemoteJumpHealthPrefix));
         StructureCollisionProbeInstalled = Patch(typeof(CombatManager), nameof(CombatManager.RegisterStructureCollisionEvent),
             nameof(StructureCollisionPrefix), parameterTypes: new[] { typeof(Structure), typeof(Structure), typeof(Collision) });
         bool environmentEnter = Patch(typeof(Structure), nameof(Structure.OnCollisionEnter), nameof(EnvironmentEnterPrefix),
@@ -79,29 +121,67 @@ internal sealed class FlightGameHooks : IDisposable
 
     private ModifierRoutineBindings? PatchModifier(Type type, string prefix, string postfix)
     {
+        string name = $"{type.Name} coroutine";
         var bindings = ModifierRoutineBindings.Find(type, out string description);
         if (bindings is null)
         {
             logger.Warning($"Flight hook for {type.Name} skipped: {description}");
+            Record(prefix, name, HookState.Failed, description);
             return null;
         }
-        return Patch(bindings.Type, "MoveNext", prefix, after: postfix) ? bindings : null;
+        // Missing optional fields only turn off the readings that need them, so the hook still goes in.
+        string? missing = bindings.Missing.Count > 0 ? $"missing {string.Join(", ", bindings.Missing)}" : null;
+        if (missing is not null)
+            logger.Warning($"Flight hook for {type.Name}: {missing}; readings that need them are off.");
+        return Patch(bindings.Type, "MoveNext", prefix, after: postfix, label: name, degraded: missing) ? bindings : null;
     }
 
-    private CombatRoutine? PatchRoutine(string closureClass, string originalName, int generatedIndex, int generatedCount, string hook)
+    private CombatRoutine? PatchRoutine(string method, string localFunction, string eventProperty, Func<Type, bool> closureShape,
+        string originalName, int generatedIndex, int generatedCount, string hook)
     {
-        var routine = CombatRoutine.Find(closureClass, originalName, generatedIndex, generatedCount, out string description);
-        if (routine is null)
+        string name = $"{method}.{localFunction}";
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var byName = CombatRoutine.FindByOriginalName(method, localFunction, eventProperty, out string nameDescription);
+        var byPosition = CombatRoutine.FindByEvent(eventProperty, closureShape, originalName, generatedIndex, generatedCount,
+            out string positionDescription);
+        lookupTime += started.Elapsed;
+
+        CombatRoutine? routine;
+        string description;
+        string? degraded = null;
+        if (byName is not null)
         {
-            logger.Warning($"Flight hook for {originalName} skipped: {description}");
+            routine = byName;
+            description = nameDescription;
+            // The two lookups only disagree when the game reshuffled the routines, which is what the name lookup is for.
+            if (byPosition is not null && byPosition.Type != byName.Type)
+                logger.Msg($"Flight hook for {name}: the position lookup would have picked {byPosition.Type.DeclaringType?.Name}." +
+                    $"{byPosition.Type.Name}; using the name match.");
+        }
+        else if (byPosition is not null)
+        {
+            routine = byPosition;
+            description = positionDescription;
+            degraded = $"found by position only ({nameDescription})";
+            logger.Warning($"Flight hook for {name}: {degraded}.");
+        }
+        else
+        {
+            logger.Warning($"Flight hook for {name} skipped: {nameDescription}; {positionDescription}");
+            Record(hook, name, HookState.Failed, $"{nameDescription}; {positionDescription}");
             return null;
         }
-        return Patch(routine.Type, "MoveNext", hook, finalizer: nameof(CombatHealthFinalizer)) ? routine : null;
+
+        if (!Patch(routine.Type, "MoveNext", hook, finalizer: nameof(CombatHealthFinalizer), label: name, degraded: degraded))
+            return null;
+        logger.Msg($"Flight hook for {name} uses {description}.");
+        return routine;
     }
 
     private bool Patch(Type gameType, string methodName, string hook, bool postfix = false, Type[]? parameterTypes = null,
-        string? finalizer = null, string? after = null)
+        string? finalizer = null, string? after = null, string? label = null, string? degraded = null)
     {
+        string name = label ?? $"{gameType.Name}.{methodName}";
         try
         {
             var method = AccessTools.DeclaredMethod(gameType, methodName, parameterTypes)
@@ -115,13 +195,45 @@ internal sealed class FlightGameHooks : IDisposable
                 harmony.Patch(method, prefix: patch, postfix: after is null ? null : new HarmonyMethod(typeof(FlightGameHooks), after),
                     finalizer: finalizer is null ? null : new HarmonyMethod(typeof(FlightGameHooks), finalizer));
             methods.Add(method);
+            Record(hook, name, degraded is null ? HookState.Ok : HookState.Degraded, degraded);
             return true;
         }
         catch (Exception error)
         {
-            logger.Warning($"Flight hook {gameType.Name}.{methodName} failed: {error.Message}");
+            logger.Warning($"Flight hook {name} failed: {error.Message}");
+            Record(hook, name, HookState.Failed, error.Message);
             return false;
         }
+    }
+
+    /// <summary>
+    /// One summary of which hooks went in, so a game update's damage shows up in a single log line instead of scattered
+    /// warnings. Each problem line names what it affects.
+    /// </summary>
+    private void LogSummary(TimeSpan elapsed)
+    {
+        string game;
+        try
+        {
+            game = Application.version;
+        }
+        catch
+        {
+            game = "unknown";
+        }
+        int ok = status.Count(s => s.State == HookState.Ok);
+        int degraded = status.Count(s => s.State == HookState.Degraded);
+        int failed = status.Count(s => s.State == HookState.Failed);
+        string line = $"Flight Trainer compatibility (game {game}): {ok} of {status.Count} hooks OK, {degraded} degraded, " +
+            $"{failed} failed. Hook install took {elapsed.TotalMilliseconds:0} ms, routine lookup {lookupTime.TotalMilliseconds:0.00} ms.";
+        if (degraded == 0 && failed == 0)
+        {
+            logger.Msg(line);
+            return;
+        }
+        logger.Warning(line);
+        foreach (var entry in status.Where(s => s.State != HookState.Ok))
+            logger.Warning($"  {(entry.State == HookState.Failed ? "Off" : "Degraded")}: {entry.Feature} ({entry.Name}: {entry.Detail})");
     }
 
     private sealed record EnvironmentFrame(StructureTelemetry Owner, StructureTelemetry.EnvironmentCollision? Previous);
@@ -155,19 +267,26 @@ internal sealed class FlightGameHooks : IDisposable
     }
 
     private static void HitHealthPrefix(object __instance, out HealthFrame? __state) =>
-        __state = BeginCombatHealth(capture => hitRoutine?.Owner(__instance) is CombatManager.__c__DisplayClass91_0 { playerHitEvent: { } hit }
+        __state = BeginCombatHealth(capture => hitRoutine?.ReadEvent(__instance)?.TryCast<PlayerHitEvent>() is { } hit
             ? capture.BeginCombatHealth(hit.Player, hit.StructureSnapshot, "player_hit", hit.Timestamp) : null);
 
+    // The beneath routine's closure names its field playerHitEvent; accept either event class it may hold.
     private static void BelowHealthPrefix(object __instance, out HealthFrame? __state) =>
-        __state = BeginCombatHealth(capture => belowRoutine?.Owner(__instance) is CombatManager.__c__DisplayClass93_0 { playerHitEvent: { } hit }
-            ? capture.BeginCombatHealth(hit.Player, hit.StructureSnapshot, "player_hit_from_beneath", hit.Timestamp) : null);
+        __state = BeginCombatHealth(capture => belowRoutine?.ReadEvent(__instance) switch
+        {
+            { } value when value.TryCast<PlayerHitFromBeneathEvent>() is { } beneath =>
+                capture.BeginCombatHealth(beneath.Player, beneath.StructureSnapshot, "player_hit_from_beneath", beneath.Timestamp),
+            { } value when value.TryCast<PlayerHitEvent>() is { } hit =>
+                capture.BeginCombatHealth(hit.Player, hit.StructureSnapshot, "player_hit_from_beneath", hit.Timestamp),
+            _ => null,
+        });
 
     private static void JumpHealthPrefix(object __instance, out HealthFrame? __state) =>
-        __state = BeginCombatHealth(capture => jumpRoutine?.Owner(__instance) is CombatManager.__c__DisplayClass96_0 { jumpOnStructureEvent: { } jump }
+        __state = BeginCombatHealth(capture => jumpRoutine?.ReadEvent(__instance)?.TryCast<JumpOnStructureEvent>() is { } jump
             ? capture.BeginCombatHealth(jump.Player, jump.StructureSnapshot, "jump_on_structure", jump.Timestamp) : null);
 
     private static void RemoteJumpHealthPrefix(object __instance, out HealthFrame? __state) =>
-        __state = BeginCombatHealth(capture => remoteJumpRoutine?.Owner(__instance) is CombatManager.__c__DisplayClass96_0 { jumpOnStructureEvent: { } jump }
+        __state = BeginCombatHealth(capture => remoteJumpRoutine?.ReadEvent(__instance)?.TryCast<JumpOnStructureEvent>() is { } jump
             ? capture.BeginCombatHealth(jump.Player, jump.StructureSnapshot, "jump_on_structure", jump.Timestamp) : null);
 
     private static HealthFrame? BeginCombatHealth(Func<StructureTelemetry, StructureTelemetry.CombatHealthSample?> read)
@@ -254,7 +373,7 @@ internal sealed class FlightGameHooks : IDisposable
         out (StructureTelemetry.HudModifierStep? Modifier, bool StartsCast) __state)
     {
         bool startsCast = false;
-        if (Active is { ObserveFlickDisplay: true } capture && flickRoutine is { } bindings)
+        if (Active is { } capture && (capture.ObserveFlickDisplay || capture.ObserveHudModifierSteps) && flickRoutine is { } bindings)
             capture.Guard("flick_display_begin", () => startsCast = capture.IsFlickCastStart(__instance, bindings));
         __state = (BeginModifierStep(__instance, flickRoutine, "flick", ReadFlickDrive), startsCast);
     }
@@ -370,6 +489,8 @@ internal sealed class FlightGameHooks : IDisposable
         (StructureTelemetry.HudModifierStep? Modifier, bool StartsCast) __state)
     {
         ModifierStepPostfix(__result, __state.Modifier);
+        if (Active is { ObserveHudModifierSteps: true } observer && flickRoutine is { } flick)
+            observer.Guard("flick_controller", () => observer.ObserveFlickController(__instance, flick, __result, __state.StartsCast));
         if (Active is { ObserveFlickDisplay: true } capture && flickRoutine is { } bindings)
             capture.Guard("flick_display", () => capture.ObserveFlickStep(__instance, bindings, __result, __state.StartsCast));
     }

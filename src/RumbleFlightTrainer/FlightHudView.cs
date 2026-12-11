@@ -561,10 +561,30 @@ internal sealed partial class FlightHudView : IDisposable
         return string.Join("\n", lines);
     }
 
+    // Every material the HUD makes is kept here, and marked so that an asset unload (Resources.UnloadUnusedAssets, which the
+    // game and other mods can call at any time) leaves it alone. The managed reference does not count as a use under IL2CPP,
+    // so a material that no renderer happened to use at that moment, such as a structure color whose projection copy had not
+    // been made yet, was destroyed, and the next copy of it threw ArgumentNullException ("source").
+    private void Keep(Material material)
+    {
+        material.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+        materials.Add(material);
+    }
+
+    // True when one of the HUD's materials was destroyed by something outside the HUD. The view cannot draw reliably then, so
+    // the trainer builds a fresh one.
+    public bool MaterialsLost()
+    {
+        foreach (var material in materials)
+            if (material == null)
+                return true;
+        return false;
+    }
+
     private Material ColorMaterial(Shader shader, Color color)
     {
         var material = new Material(shader);
-        materials.Add(material);
+        Keep(material);
         material.SetColor("_Color", color);
         material.SetInt("_Cull", (int)CullMode.Off);
         material.SetInt("_ZTest", (int)CompareFunction.Always);

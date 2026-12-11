@@ -34,11 +34,35 @@ internal static class PathScene2
     // How long the acceleration the model cannot explain at the start (contact forces, the game's integral term, target errors) is assumed to
     // persist, fading exponentially. Zero turns it off.
     internal static float BiasSeconds = 0.9f;
+    // The contact carry-over of an exact flick (FlickState.ContactAcceleration) fades over this time instead. Something holding a
+    // flicked structure back (another structure, a wall) usually keeps holding it, while the exact drive, wound up by the position
+    // integral, keeps pushing: fading the contact faster than the drive let the prediction run through the obstruction.
+    internal static float ContactBiasSeconds = 2f;
+    // A structure that is held and flicked at once: the hold's force was counted twice, once by the model's hold drive and again
+    // inside the flick's measured contact push, so the prediction flew toward the hold target.
+    internal static bool HeldFlickExcludesHold = true;
+    // Riding: measure head and hand motion relative to the carried structure instead of the player body.
+    internal static bool RiderFollowsStructure = true;
     private const float AngularDamping = 0.05f;
     private const float MaxAngularSpeed = 15f;
     // Flick torque, fitted on a 300 kg cube and a 150 kg ball: it scales with mass to the power 1.5.
     private const float TorqueSpring = 1987f;
     private const float TorqueDamper = 311f;
+    // Step a flick with the game's own controllers when its state was read (FlickState), instead of the fitted spring and torque:
+    // the position integral (plastic deformation), the angular PID with its integral, and a target that follows the hands.
+    internal static bool ExactFlickPosition = true;
+    internal static bool ExactFlickRotation = true;
+    internal static bool FlickTargetFollowsHands = true;
+    internal static bool ExactFlickSkipsBias = true;
+    // Faster hand-line turns are usually the end of a swing that stops: carried on, they made the predicted rotation worse.
+    internal static float FlickLineRateLimit = 2f;
+    // A structure that something is turning (an unseen contact, measured as ContactAngularAcceleration above this, rad/s^2) keeps the
+    // fitted torque and the carry-over: the exact controller with a contact torque estimate did worse there than in free air.
+    internal static float ExactRotationContactLimit = 2f;
+
+    private static bool ExactRotation(PathStructure2 structure) =>
+        ExactFlickRotation && structure.Flick is { Controller: { HasAngular: true } state } &&
+        (!state.HasContactAcceleration || state.ContactAngularAcceleration.Length() <= ExactRotationContactLimit);
 
     public static void Simulate(PathPlayer player, ReadOnlySpan<PathStructure2> structures, float? floorY, float seconds,
         Span<Vector3> playerOffsets, Vector3[][] structureOffsets, float?[] contactSeconds, float?[] holdBreakSeconds,
@@ -202,6 +226,9 @@ internal static class PathScene2
         }
         playerPositions[0] = playerPosition;
         playerGroundedTrack[0] = grounded;
+        // The head and hand velocities are taken relative to this before the model moves them with the simulated player. A
+        // rider moves with the carried structure, and the player body's own velocity differs from it (it lags and slides on top).
+        var followVelocity = carried >= 0 && RiderFollowsStructure ? playerVelocity : player.Velocity;
         playerFloor = FloorUnder(player.Center - new Vector3(0f, PlayerFeetOffset, 0f));
         playerFree = !BlockedPlayer(player.Center);
         var walking = new Vector3(player.Velocity.X, 0f, player.Velocity.Z);
@@ -212,8 +239,28 @@ internal static class PathScene2
 
         var accelerations = new Vector3[count];
         var angular = new Vector3[count];
+        // Flick controller state carried through the run (see FlickControl).
+        var flickIntegral = new Vector3[count];
+        var flickAngularIntegral = new Vector3[count];
+        var flickTarget = new Quaternion[count];
+        var flickDirection = new Vector3[count];
+        var flickYaw = new float[count];
+        for (int i = 0; i < count; i++)
+            if (structures[i].Flick is { Controller: { } state } flickDrive)
+            {
+                flickIntegral[i] = state.Integral;
+                flickAngularIntegral[i] = state.AngularIntegral;
+                flickTarget[i] = flickDrive.TargetRotation ?? structures[i].OrientedRotation;
+                flickYaw[i] = state.Yaw;
+                flickDirection[i] = FlickControl.LocalDirection(state.HandLine, state.Yaw);
+            }
         var bias = new Vector3[count];
         var biasAngular = new Vector3[count];
+        var biasFromContact = new bool[count];
+        // The hold acceleration the model applies at the start: a flick's measured contact push includes any hold on the same
+        // structure (it is everything the flick's own controller does not explain), so that part is taken out again.
+        var holdAtStart = new Vector3[count];
+        var angularBiasFromContact = new bool[count];
         var solver = scratch.Solver;
         solver.Reset();
         solver.Resize(count);
@@ -250,12 +297,34 @@ internal static class PathScene2
                 var structure = structures[i];
                 var acceleration = gravity;
                 bool onFloor = resting[i] || attached[i];
-                acceleration += Drive(structure.Hold, i, k, time, follow, player.Velocity, positions, velocities, broke,
+                var holding = Drive(structure.Hold, i, k, time, follow, followVelocity, positions, velocities, broke,
                     outputs.HoldBreakSeconds, onFloor);
-                acceleration += Drive(structure.Hold2, i, k, time, follow, player.Velocity, positions, velocities, broke,
+                holding += Drive(structure.Hold2, i, k, time, follow, followVelocity, positions, velocities, broke,
                     outputs.HoldBreakSeconds, onFloor);
-                acceleration += Drive(structure.Flick, i, k, time, follow, player.Velocity, positions, velocities, broke,
-                    outputs.HoldBreakSeconds, false);
+                acceleration += holding;
+                if (k == 0)
+                    holdAtStart[i] = holding;
+                if (structure.Flick is { Controller: { HasIntegral: true } } && ExactFlickPosition)
+                    acceleration += FlickPositionDrive(structure.Flick.Value, i, k, time, follow, followVelocity, positions,
+                        velocities, rotations, flickIntegral);
+                else
+                    acceleration += Drive(structure.Flick, i, k, time, follow, followVelocity, positions, velocities, broke,
+                        outputs.HoldBreakSeconds, false);
+                if (k > 0 && FlickTargetFollowsHands && structure.Flick is { Controller: { HasHandLine: true } handState })
+                {
+                    // The hands keep turning at their measured rate, fading as the hand position does.
+                    float travel = ModifierPathModel.Travel(time);
+                    var rate = handState.HandLineRate;
+                    float speed = rate.Length();
+                    if (speed > FlickLineRateLimit)
+                        rate *= FlickLineRateLimit / speed;
+                    var line = FlickControl.Turn(handState.HandLine, rate * travel);
+                    float yaw = handState.Yaw + handState.YawRate * travel;
+                    var direction = FlickControl.LocalDirection(line, yaw);
+                    flickTarget[i] = FlickControl.Advance(flickTarget[i], flickDirection[i], flickYaw[i], direction, yaw);
+                    flickDirection[i] = direction;
+                    flickYaw[i] = yaw;
+                }
                 if (attached[i])
                 {
                     // A grounded structure stays on the floor: no vertical motion at all.
@@ -311,7 +380,11 @@ internal static class PathScene2
                     acceleration = gravity + driven * (structure.Mass / (structure.Mass + carriedPlayerMass));
                 }
                 accelerations[i] = acceleration;
-                angular[i] = attached[i] ? Vector3.Zero : Torque(structure, rotations[i], spins[i]);
+                angular[i] = attached[i] ? Vector3.Zero
+                    : ExactRotation(structure) && structure.Inertia > 0f
+                        ? FlickAngularDrive(structure, k, rotations[i], spins[i], flickTarget[i], ref flickAngularIntegral[i],
+                            bodyInverse[i])
+                        : Torque(structure, rotations[i], spins[i], structure.Flick?.Controller is not null ? flickTarget[i] : null);
                 if (structure.HasObserved && BiasSeconds > 0f && !attached[i])
                 {
                     // The acceleration seen so far that the model's own forces do not account for carries on and fades.
@@ -319,10 +392,28 @@ internal static class PathScene2
                     {
                         bias[i] = structure.ObservedAcceleration - accelerations[i];
                         biasAngular[i] = structure.ObservedAngularAcceleration - angular[i];
+                        // The game's own controllers explain the drive exactly, and the observed acceleration (averaged over the last
+                        // 0.2 s) lags it, so carrying the difference on only adds that lag.
+                        if (ExactFlickSkipsBias && structure.Flick is { Controller: { } exact })
+                        {
+                            if (exact.HasIntegral && ExactFlickPosition)
+                            {
+                                bias[i] = exact.HasContactAcceleration && HeldFlickExcludesHold
+                                    ? exact.ContactAcceleration - holdAtStart[i]
+                                    : exact.HasContactAcceleration ? exact.ContactAcceleration : Vector3.Zero;
+                                biasFromContact[i] = exact.HasContactAcceleration;
+                            }
+                            if (ExactRotation(structure))
+                            {
+                                biasAngular[i] = exact.HasContactAcceleration ? exact.ContactAngularAcceleration : Vector3.Zero;
+                                angularBiasFromContact[i] = exact.HasContactAcceleration;
+                            }
+                        }
                     }
                     float fade = MathF.Exp(-time / BiasSeconds);
-                    accelerations[i] += bias[i] * fade;
-                    angular[i] += biasAngular[i] * fade;
+                    float contactFade = ContactBiasSeconds > 0f ? MathF.Exp(-time / ContactBiasSeconds) : 0f;
+                    accelerations[i] += bias[i] * (biasFromContact[i] ? contactFade : fade);
+                    angular[i] += biasAngular[i] * (angularBiasFromContact[i] ? contactFade : fade);
                 }
             }
 
@@ -825,12 +916,53 @@ internal static class PathScene2
         return pull + new Vector3(0f, ModifierPathModel.Gravity, 0f);
     }
 
-    // Flick torque toward the target rotation: tau = K err - D omega, scaled with mass to the power 1.5.
-    // Hold applies no torque. The target is held at its current value because its evolution is not modelled.
-    private static Vector3 Torque(PathStructure2 structure, Quaternion rotation, Vector3 spin)
+    // The game's flick position command (FlickControl.PositionAcceleration) with counter gravity. The integral already holds
+    // the current step's error at the start of the run; each later step adds its own error first, as the game does.
+    private static Vector3 FlickPositionDrive(ModifierDrive drive, int index, int step, float time, Vector3 follow,
+        Vector3 playerVelocity, Vector3[][] positions, Vector3[] velocities, Quaternion[] rotations, Vector3[] integrals)
     {
-        if (structure.Flick is not { TargetRotation: { } target } flick || structure.Inertia <= 0f)
+        const float dt = ModifierPathModel.StepSeconds;
+        var state = drive.Controller!.Value;
+        var target = ModifierPathModel.Target(drive with
+        {
+            Head = drive.Head + follow,
+            Hand = drive.Hand + follow,
+            HeadVelocity = drive.HeadVelocity - playerVelocity,
+            HandVelocity = drive.HandVelocity - playerVelocity
+        }, time);
+        var origin = positions[index][step] + Vector3.Transform(state.OriginOffset, rotations[index]);
+        var error = target - origin;
+        if (step > 0)
+            integrals[index] += error * dt;
+        return FlickControl.PositionAcceleration(error, velocities[index], integrals[index], state.Kp, state.Ki, state.Kd,
+            1000f * drive.ForceScale, dt) + new Vector3(0f, ModifierPathModel.Gravity, 0f);
+    }
+
+    // The game's flick torque (FlickControl.TorqueLocal), turned to world axes and divided by the body's world inertia tensor.
+    private static Vector3 FlickAngularDrive(PathStructure2 structure, int step, Quaternion rotation, Vector3 spin, Quaternion target,
+        ref Vector3 integral, Matrix3 inverseInertia)
+    {
+        const float dt = ModifierPathModel.StepSeconds;
+        var drive = structure.Flick!.Value;
+        var state = drive.Controller!.Value;
+        var error = FlickControl.ErrorDegrees(rotation, target);
+        if (step > 0)
+            integral += error * dt;
+        var inverse = Quaternion.Conjugate(Quaternion.Normalize(rotation));
+        var spinLocal = Vector3.Transform(spin, inverse);
+        var torque = FlickControl.TorqueLocal(error, integral, spinLocal, state.AngularKp, state.AngularKi, state.AngularKd,
+            structure.Mass, state.TorqueMultiplier, dt);
+        // Body axes: the inverse inertia in body axes acts on the body-frame torque, then the result turns to world axes.
+        return Vector3.Transform(inverseInertia.Times(torque), Quaternion.Normalize(rotation));
+    }
+
+    // Flick torque toward the target rotation: tau = K err - D omega, scaled with mass to the power 1.5.
+    // Hold applies no torque. Without the flick's hand state the target is held at its current value.
+    private static Vector3 Torque(PathStructure2 structure, Quaternion rotation, Vector3 spin, Quaternion? moving = null)
+    {
+        if (structure.Flick is not { TargetRotation: { } read } flick || structure.Inertia <= 0f)
             return Vector3.Zero;
+        var target = moving ?? read;
         float mass = MathF.Pow(structure.Mass / 300f, 1.5f);
         var error = RotationVector(Quaternion.Normalize(target) * Quaternion.Conjugate(rotation));
         var torque = mass * flick.ForceScale * (TorqueSpring * error - TorqueDamper * spin);

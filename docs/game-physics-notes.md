@@ -14,7 +14,11 @@ Structure and player physics in RUMBLE 0.6 (Unity 6000.6, IL2CPP).
 - Flick's angular controller also accumulates error. A structure can stay tilted relative to the stored rotation target after
   contact clears. [Flick angular error after contact](#flick-angular-error-after-contact)
 - Structures break each other by comparing a **summed tier** (speed tier + state tier + base tier); the lower total is destroyed and the winner
-  continues at its pre-impact velocity.
+  continues at its pre-impact velocity. [Structure against structure](#structure-against-structure)
+- A structure breaks on a player when a speed-and-angle **hit score** beats 4. Moving with a structure lowers the score, and moving into it
+  raises it. [Player hits](#player-hits)
+- **Iron Boots** breaks a box structure when you land on it descending steeper than about 14.5° and not moving away from its center.
+  [Iron Boots](#iron-boots)
 
 ## Fact table
 
@@ -35,8 +39,17 @@ Structure and player physics in RUMBLE 0.6 (Unity 6000.6, IL2CPP).
 | Layers | Structures (layer Move) collide with floors, environment, other structures, and the player's capsule, hitboxes and physics transform. The player's feet do not collide with structures. | Verified |
 | Engine settings | gravity −9.81, bounce threshold 2, max depenetration velocity 10, sleep threshold 0.005, contact offset 0.01, solver 6 position / 1 velocity iterations | Verified |
 | Materials | Structures: bounciness 0, friction 0.2 static and dynamic, friction Average, bounce Multiply. Floors: friction 0.6. Default material unset (engine default 0.6) | Verified for sampled colliders |
-| Structure-structure gate | `GetPjotrVelocityFactor(v1, tier1, v2, tier2)` must exceed `structureStructureVelocityFactorTreshold`. Both speeds must pass `minStructureSpeedForImpact` (default 1.0), followed by a ricochet test at the contact points. | Verified gate. Active thresholds may differ from defaults. |
-| Structure-structure result | The lower total tier loses. A tie destroys both structures. The survivor freezes for `frameStopCount / 90` s, regains its velocity from before the impact, and receives a kick. | Verified |
+| Combat authority | Only the host (or an offline game) registers structure-structure, player-hit and jump events, then sends them to the other players | Verified |
+| Structure tiers | Total tier = base tier + speed tier + state tier. Base tiers: Disc 0, Ball 1, Pillar 1, RockCube 2, SmallRock 2, Wall 3, LargeRock 5. Speed tier: 0 up to 3 m/s, 1 above. State tier: 1 while grounded or floating, 0 while free or frozen | Verified rule; base tiers from game data; state tiers measured |
+| Velocity factor | `F = (\|v1\| + t2 × \|v2\|) × min(1, 0.5 − 0.5 × (\|v1\| / t2) × dot(v̂1, v̂2))`, where `t2` is the second side's total tier. A zero velocity contributes no direction | Verified |
+| Structure-structure gate | `F` must exceed `structureStructureVelocityFactorTreshold` (5), unless either structure has base tier 0 (Disc). At least one structure must reach `minStructureSpeedForImpact`, which is 0 in the shipped data. A glancing contact becomes a ricochet instead of a break | Verified rule; values from game data |
+| Structure-structure result | The lower total tier breaks; a tie breaks both. Both structures freeze for the hitstop. The loser breaks with the winner's velocity. The winner gets its own pre-impact velocity back, with no extra force | Verified; measured |
+| Ricochet | A contact is a ricochet when the moving structure's direction is within about 23° of the contact surface (`\|dot\| < 0.39`). Both structures freeze, and neither breaks. Afterwards each continues with the velocity and spin it had just after the contact, so the ordinary bounce is kept and only delayed. Stacked grounded structures never ricochet | Verified rule; result measured |
+| Hitstop | Freeze frames rise linearly with the two structures' combined tier, from 6 frames at tier 1 to 25 frames at tier 10 (0.07 to 0.28 s at 90 frames per second), and stay flat outside that range. A player hit doubles the frames and freezes only the structure | Verified rule; values from game data |
+| Player hit gate | `F` with `v1` = the player's velocity and `v2`, `t2` = the structure's velocity and total tier must exceed `playerStructureVelocityFactorTreshold` (4). Disc hits skip the test | Verified rule; values from game data |
+| Player hit result | The player loses movement control from the moment of the hit. An unguarded hit breaks the structure after the hitstop, then knockback is applied. Knockback force is the same for every tier (180). Tier sets how long the hitstun lasts: `tier / 3 × 0.7` s, times the shiftstone multiplier | Verified rule; values from game data |
+| Disc hits | A Disc hit causes the hitstop only, with no knockback and no hitstun | Measured |
+| Iron Boots (jump on structure) | The normalized player velocity must be longer than 0.01, `dot((0, −1, 0), v̂) > 0.25`, and `dot(v̂, normalize(structureCenter − feet)) >= 0` | Verified rule (Steam build 25930228); values from game data (Steam build 27290972) |
 | Grounded slide | A grounded structure without a Hold slows at about 10 m/s² after a short ramp, then locks into place. | Measured for straight pushes on grounded cubes |
 | Player capsule | Radius 0.225 m, half height 0.8375 m, and feet 0.97 m below the center of mass. | Measured while standing |
 | Hold break speed | In eight Hold endings, the first step above the break speed was at 8.07–8.34 m/s. | Measured. The configured threshold was 8 m/s. |
@@ -189,6 +202,9 @@ the stored rotation target.
 
 #### Flick offset and map dependence
 
+**Flick offset** is roll that chest yaw adds before any hand loop. The target is stored and advanced in the chest yaw frame, so turning the
+chest while the hand line stays put rolls the target around the Flick axis, as if the structure had been cycled before the cast.
+
 **Verified:** The geometric position target uses the head and hand midpoint with reach based on structure mass. The
 rotation update uses the hand line and chest yaw. Neither calculation takes a map identifier or headset heading as a
 separate input. Chest yaw also affects the target at the start of a cast, so the difference between chest and headset
@@ -201,10 +217,54 @@ long it remains blocked.
 
 ### Structure against structure
 `Structure.OnCollisionEnter` forwards a structure's collision with another structure to `CombatManager.RegisterStructureStructureCollision`
-(unless the structure is frozen). The event registers only above the speed and velocity-factor gates. `ProcessStructureCollisionEvent` sums
-each side's tiers; the lower total is destroyed, a tie destroys both. The survivor is made kinematic for the event's freeze time, its velocity is
-zeroed, its pre-impact velocity is re-applied and a kick is added, so a structure that wins a hit continues as if it had not been slowed. Below
-the gates there is no event and the ordinary contact solve decides.
+(unless the structure is frozen). Online, only the host registers it. The event needs a velocity factor above the threshold, unless one side
+is a Disc. A glancing contact, within about 23° of the surface, is a ricochet: both structures pause and then continue with the bounce they
+had just after the contact. Any other contact is a break: `ProcessStructureCollisionEvent` sums each side's tiers, the lower total breaks, and
+a tie breaks both. Both pause for the hitstop. The survivor then gets its pre-impact velocity back, so a structure that wins a hit continues as
+if it had not been slowed. Below the gates there is no event and the ordinary contact solve decides.
+
+**Measured:** A Wall at 12 m/s broke a resting Ball (tier 4 against 1). Both froze for 0.14 s, and the Wall then resumed at exactly 12 m/s
+plus one step of gravity. A Ball grazing a RockCube at about 20° ricocheted: both froze for 0.12 s, neither broke, and both continued with
+the momentum exchange of an ordinary bounce.
+
+### Player hits
+
+A structure that hits the player registers a hit when its velocity factor beats `playerStructureVelocityFactorTreshold` (4). Written
+for the player:
+
+```text
+T          = structure total tier (base + 1 above 3 m/s + 1 while grounded or floating)
+multiplier = min(1, 0.5 − 0.5 × (|v_player| / T) × cos(angle between the two velocities))
+score      = (|v_player| + T × |v_structure|) × multiplier
+hit if score > 4 (Disc: any hit)
+```
+
+Head-on, `cos` is negative and the multiplier grows toward 1. Moving the same way, `cos` is positive and the multiplier shrinks; once
+the player's speed reaches `T`, the multiplier is zero or negative and no hit can register. For a standing player the score is
+`0.5 × T × |v_structure|`, so a free Ball or Pillar needs about 4 m/s, a RockCube about 3 m/s (its speed tier starts there) and a Wall
+about 2.7 m/s. Velocities are world velocities, not velocities relative to each other.
+
+After registration the player loses movement control, the structure freezes for twice the structure hitstop, and an unguarded hit then
+breaks the structure and applies knockback. A guarded hit bounces the structure back instead.
+
+**Measured:** A tier 2 Pillar at 8 m/s froze for 0.16 s, broke, and gave 4.48 m/s of horizontal knockback with 0.48 s of hitstun, so the
+player had no movement control for 0.64 s in total. A Disc at 8 m/s froze for 0.12 s and broke, with no knockback or hitstun.
+
+### Iron Boots
+
+Landing on a structure can register a jump event, which breaks it (Iron Boots). The game tests the VR body's velocity `v̂`
+(normalized) and the line from the player's feet to the structure's center:
+
+```text
+|v̂| > 0.01                                          any nonzero velocity
+down = dot((0, −1, 0), v̂)              > 0.25        descending steeper than asin(0.25) ≈ 14.5° below horizontal
+aim  = dot(v̂, normalize(center − feet)) >= 0         not moving away from the structure's center (within 90°)
+```
+
+The down test rejects equality and the aim test accepts it. Both thresholds are serialized on the `CombatManager`
+(`playerJumpEventDotFactorPlayerVelocity` 0.25, `minDotForJumpEvent` 0), read unchanged from Steam builds 25930228 and 27290972. The
+comparisons were read from the code of build 25930228. Speed does not enter the test, so a slow landing breaks the structure as long as its
+direction passes.
 
 ### Layers and settings
 Structures sit on layer 14 (Move). The collision matrix gives the pairs in the fact table. The engine settings above are the project's.
@@ -218,5 +278,15 @@ horizontal speed decays quickly instead of sliding on.
 - **Grounded Hold:** The joint locks vertical movement and rotation. How much of the structure's weight the joint carries is
   unconfirmed. The trainer assumes low floor friction for this case.
 - **Two handed Hold:** The prediction assumes each hand applies its Hold force independently and the forces add.
-- **Flick drive:** The predicted path uses a spring and damper and holds the latest target rotation fixed throughout the
-  forecast. It omits the accumulated position correction, so the path can miss where a blocked Flick later settles.
+- **Flick drive:** The predicted path steps the game's own Flick position and angular controllers, including both
+  accumulated corrections, which the trainer rebuilds from every physics step of the cast. If a step is missed, the cast
+  falls back to a fitted spring and damper.
+- **Flick inputs:** The forecast continues the current hand and head motion, fading it with a 0.3 s time constant. The
+  target rotation follows the continued hand line and chest yaw through the game's update. Hand-line turning above
+  2 rad/s is capped, because a fast swing usually stops soon after.
+- **Flick contacts:** Contact the prediction does not model is estimated from the last 0.2 s. It is whatever velocity and
+  spin change remains after the controllers' own commands, and it fades over the forecast. While such a contact turns the
+  structure faster than 2 rad/s², the rotation uses the fitted torque instead of the game's angular controller.
+- **Measured (Flick, 0.4 s ahead):** Airborne Gym casts, compared with the fitted model: median position error went from
+  0.066 m to 0.041 m and median rotation error from 7.6° to 2.7°. The 90th-percentile position error went from 0.64 m to
+  0.34 m. The comparison used single structures; other structures and the player's motion were not replayed.

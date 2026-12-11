@@ -14,8 +14,14 @@ namespace RumbleFlightTrainer;
 
 public sealed class TrainerMod : MelonMod
 {
-    internal const string Version = "1.4.0";
+    internal const string Version = "1.4.1";
     private const double StartupDelaySeconds = 3;
+    // After an error the HUD rebuilds itself instead of turning off, unless errors keep coming: this many within the window
+    // below turns it off as before (F8 turns it back on).
+    private const int ErrorRecoveryLimit = 3;
+    private const double ErrorRecoveryWindowSeconds = 60;
+    private readonly Queue<double> recentErrors = new();
+    private double nextMaterialCheck;
 
     private TrainerPreferences preferences = null!;
     private Action? unsubscribeMenu;
@@ -357,6 +363,19 @@ public sealed class TrainerMod : MelonMod
                 return;
             }
 
+            // Once a second, check that nothing destroyed the HUD's materials; if it did, build a new view next frame.
+            double realNow = Time.realtimeSinceStartupAsDouble;
+            if (realNow >= nextMaterialCheck)
+            {
+                nextMaterialCheck = realNow + 1;
+                if (view.MaterialsLost())
+                {
+                    LoggerInstance.Warning("Flight HUD materials were unloaded by the game or another mod. Rebuilding the HUD.");
+                    ReleaseView();
+                    return;
+                }
+            }
+
             var telemetry = active.Telemetry;
             // Only the physics HUD shows nearby structures: their outlines, velocity and normal-speed arrows and hit warnings.
             var nearby = telemetry?.ReadNearbyHudStructures(showStructureVelocity, showNormalSpeed,
@@ -505,11 +524,38 @@ public sealed class TrainerMod : MelonMod
         Stop(reason);
     }
 
+    // An error rebuilds the HUD (runtime and view) on the next frame. Only repeated errors turn it off.
     private void DisableAfterError(Exception error)
     {
-        hudRequested = false;
-        LoggerInstance.Warning($"Flight HUD disabled: {error}");
-        Stop("trainer_update_error");
+        double now = Time.realtimeSinceStartupAsDouble;
+        while (recentErrors.Count > 0 && now - recentErrors.Peek() > ErrorRecoveryWindowSeconds)
+            recentErrors.Dequeue();
+        recentErrors.Enqueue(now);
+        if (recentErrors.Count >= ErrorRecoveryLimit)
+        {
+            recentErrors.Clear();
+            hudRequested = false;
+            LoggerInstance.Warning($"Flight HUD disabled after {ErrorRecoveryLimit} errors in {ErrorRecoveryWindowSeconds:0} s. " +
+                $"F8 turns it back on. Last error: {error}");
+            Stop("trainer_update_error");
+            return;
+        }
+        LoggerInstance.Warning($"Flight HUD error, restarting the HUD: {error}");
+        Stop("trainer_update_error_restarting");
+    }
+
+    private void ReleaseView()
+    {
+        var enabledView = view;
+        view = null;
+        try
+        {
+            enabledView?.Dispose();
+        }
+        catch (Exception error)
+        {
+            LoggerInstance.Warning($"Could not release flight HUD: {error.Message}");
+        }
     }
 
     private void Stop(string reason)

@@ -66,6 +66,8 @@ internal sealed partial class StructureTelemetry : IDisposable
         // One entry per hold routine (one per hand). Both hands can hold an ungrounded structure at once and each applies its own force.
         public Dictionary<IntPtr, (ModifierDrive Drive, double FixedTime, double Seconds)> HoldDrives { get; } = new();
         public ModifierDrive? FlickDrive { get; set; }
+        // The flick's controller state after its latest step, with the target the game will steer toward next (see FlickController).
+        public (FlickState State, System.Numerics.Quaternion Target, double FixedTime)? FlickController { get; set; }
         public double HoldDriveFixedTime { get; set; }
         public double FlickDriveFixedTime { get; set; }
         public double HoldDriveSeconds { get; set; }
@@ -419,6 +421,7 @@ internal sealed partial class StructureTelemetry : IDisposable
             entry.ModifierForce = null;
             entry.HeldObservedSeconds = null;
             entry.HoldDrive = entry.FlickDrive = null;
+            entry.FlickController = null;
             entry.HoldDrives.Clear();
         }
         nearby.Clear();

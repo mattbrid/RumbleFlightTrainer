@@ -187,7 +187,7 @@ internal sealed partial class FlightHudView
         if (projectionWarningOutline is null)
         {
             projectionWarningOutline = new Material(hitWarningOutline);
-            materials.Add(projectionWarningOutline);
+            Keep(projectionWarningOutline);
             var color = hitWarningOutline.GetColor("_Color");
             projectionWarningOutline.SetColor("_Color", new Color(color.r, color.g, color.b, flightPathStyle.ProjectionOpacity));
         }
@@ -230,7 +230,7 @@ internal sealed partial class FlightHudView
         if (!projectionMaterials.TryGetValue(source, out var material))
         {
             material = new Material(source);
-            materials.Add(material);
+            Keep(material);
             var color = source.GetColor("_Color");
             material.SetColor("_Color", new Color(color.r, color.g, color.b, flightPathStyle.ProjectionOpacity));
             projectionMaterials[source] = material;
@@ -243,7 +243,7 @@ internal sealed partial class FlightHudView
         if (projectionOutline is null)
         {
             projectionOutline = new Material(lineOutline);
-            materials.Add(projectionOutline);
+            Keep(projectionOutline);
             var color = lineOutline.GetColor("_Color");
             projectionOutline.SetColor("_Color", new Color(color.r, color.g, color.b, flightPathStyle.ProjectionOpacity));
         }

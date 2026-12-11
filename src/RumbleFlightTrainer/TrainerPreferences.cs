@@ -99,7 +99,7 @@ internal sealed class TrainerPreferences
             .Concat(HudInstrumentCatalog.Definitions.Select(instrument => Instruments[instrument])).ToArray();
 
     public MelonPreferences_Entry<bool> ReadFlickDisplayEnabled() =>
-        FlickDisplay.Entry("FlickDisplayEnabled", false,
+        FlickDisplay.Entry("FlickDisplayEnabled", true,
             "Show Flick reference, controller target and structure orientation axes when the Flight HUD is active.");
 
     public MelonPreferences_Entry<T> HudEntry<T>(MelonPreferences_Category category, string key, T defaultValue,

@@ -15,7 +15,21 @@ internal enum ModifierKind { Hold, Flick }
 internal readonly record struct ModifierDrive(ModifierKind Kind, Vector3 Head, Vector3 Hand, float ForceScale,
     Vector3 HeadVelocity = default, Vector3 HandVelocity = default, float GroundScale = 0.6f,
     Quaternion? TargetRotation = null, float Reach = 0f, float ReachOffset = 0f, float HeadOffset = 0f,
-    float Kp = 0f, float Ki = 0f, float Kd = 0f, float BreakSpeed = 0f, float GroundedBreakSpeed = 0f);
+    float Kp = 0f, float Ki = 0f, float Kd = 0f, float BreakSpeed = 0f, float GroundedBreakSpeed = 0f,
+    FlickState? Controller = null);
+
+// A flick's controller state, for stepping the game's own controllers (FlickControl) instead of the fitted spring and torque.
+// Gains are the live PID vectors. Integral and AngularIntegral are the controllers' accumulated errors reconstructed from every
+// physics step since the cast began, including the current step; Has* is false when a step was missed, since the game keeps
+// integrating through a gap. HandLine is the unit left-to-right hand direction, HandLineRate its turning (rad/s, world), Yaw the
+// chest yaw the game uses (degrees) and YawRate its change (deg/s). OriginOffset is the body transform's position relative to
+// the center of mass, in body axes: the position controller measures its error from the transform, not the center of mass.
+// ContactAcceleration and ContactAngularAcceleration are what the body's velocity and spin changes over the last 0.2 s leave after
+// the controllers' own commands: contacts the prediction cannot see (zero in free air). They replace the generic carry-over.
+internal readonly record struct FlickState(Vector3 Kp, Vector3 Ki, Vector3 Kd, Vector3 Integral, bool HasIntegral,
+    Vector3 AngularKp, Vector3 AngularKi, Vector3 AngularKd, Vector3 AngularIntegral, bool HasAngular, float TorqueMultiplier,
+    Vector3 HandLine, Vector3 HandLineRate, float Yaw, float YawRate, bool HasHandLine, Vector3 OriginOffset = default,
+    Vector3 ContactAcceleration = default, Vector3 ContactAngularAcceleration = default, bool HasContactAcceleration = false);
 
 // The player's capsule, assumed to stand still. Contact ends the predicted path.
 internal readonly record struct PlayerCapsule(Vector3 Center, float HalfLength = 0.6125f, float Radius = 0.225f);
@@ -48,9 +62,12 @@ internal static class ModifierPathModel
     // A cube touched the capsule when its center was within 0.225 m plus 1.1 times its mean bounds extent of the capsule's axis.
     public const float ContactExtentScale = 1.1f;
 
+    // How far a velocity measured now carries in `seconds` when it fades with HandMotionSeconds.
+    public static float Travel(float seconds) => HandMotionSeconds * (1f - MathF.Exp(-seconds / HandMotionSeconds));
+
     public static Vector3 Target(ModifierDrive drive, float seconds = 0f)
     {
-        float travel = HandMotionSeconds * (1f - MathF.Exp(-seconds / HandMotionSeconds));
+        float travel = Travel(seconds);
         var head = drive.Head + drive.HeadVelocity * travel;
         var hand = drive.Hand + drive.HandVelocity * travel;
         if (drive.Reach > 0f)

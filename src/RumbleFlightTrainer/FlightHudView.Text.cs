@@ -87,7 +87,7 @@ internal sealed partial class FlightHudView
     {
         // Use the game's mobile SDF pass for both the face and outline. Its ZTest is configurable.
         var material = new Material(fontMaterial);
-        materials.Add(material);
+        Keep(material);
         Shader sdf = Shader.Find("TextMeshPro/Mobile/Distance Field");
         if (sdf != null)
             material.shader = sdf;

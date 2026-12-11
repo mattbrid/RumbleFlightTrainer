@@ -41,7 +41,7 @@ internal sealed partial class StructureTelemetry
 
     public bool IsFlickCastStart(Il2CppObjectBase routine, ModifierRoutineBindings bindings)
     {
-        if (flickCasts.ContainsKey(routine.Pointer))
+        if (!bindings.HasTarget || flickCasts.ContainsKey(routine.Pointer))
             return false;
         // The iterator's target is zero before the game seeds it on the first MoveNext.
         var target = bindings.Target(routine);

@@ -1,44 +1,183 @@
 # RumbleFlightTrainer
 
-A flight training HUD for RUMBLE. It shows what the structures around you are doing, how you are standing on them, and where you and they are heading, so you can see why a flight worked or failed. The HUD runs in the **Gym** and **Park**, and stays off during matches.
+A flight training HUD for RUMBLE. It shows what the structures around you are doing, where you and they are heading, and why structures break, so you can see *why* a flight worked or failed. It runs in the **Gym** and **Park**.
 
-Requires MelonLoader 0.7.3. RUMBLE 0.6 needs MelonLoader 0.7.3 with the [rumble-melonloader-compat](https://github.com/Faecous/rumble-melonloader-compat) patch kit installed. UIFramework is optional and provides the in-game settings menu; without it, edit `UserData/RumbleFlightTrainer/config.cfg`.
+<img src="https://raw.githubusercontent.com/mattbrid/RumbleFlightTrainer/main/docs/images/hero.png" alt="Flight Trainer HUD while riding a cube" width="720">
 
-## Keybinds
+**F8** toggles the HUD. Settings are in the UIFramework menu (F9 in keyboard mode, then **RumbleFlightTrainer**; press **Save** to apply). Without UIFramework, edit `UserData/RumbleFlightTrainer/config.cfg` with the game closed.
 
-**F8** toggles the HUD for the current session.
+**On at first launch:** Physics HUD (with hit warnings and break reports), Iron Boots, Slip Ball and Flick. **Off at first launch:** Flight Path and the instruments. The sections below go roughly in the order I suggest learning them.
 
-## Settings
+## Physics HUD
 
-With UIFramework installed, open its menu (F9 in keyboard mode), select **RumbleFlightTrainer**, and press **Save** to apply changes. Each feature below has its own tab, and every setting has a short description in the menu. Without UIFramework, edit `UserData/RumbleFlightTrainer/config.cfg` with the game closed. Settings from versions before 1.4.0 move there automatically on first launch.
+<img src="https://raw.githubusercontent.com/mattbrid/RumbleFlightTrainer/main/docs/images/physics-hud-overview.png" alt="Physics HUD overview" width="220">
 
-The Physics HUD, Iron Boots and Slip Ball panels are on at first launch. Everything else starts off, so turn on what you want to practice with. Every setting, its default and its effect are listed in the [GitHub README](https://github.com/mattbrid/RumbleFlightTrainer#settings-reference).
+A scaled model of you and every nearby structure, floating in front of you. It's the core of the trainer: many other features draw into it or build on what it measures.
 
-## Features
+**See what's behind you.** The model shows structures all around you, including the ones out of your field of view. Structures you hold or flick stay in the model at any distance while you control them.
 
-### Physics HUD
+**Read your own acceleration.** The thick arrow on your capsule (player color) is the combined impulse from everything touching you plus gravity, so it points where you are *accelerating*. When a structure is pushing you, the arrow leans the way you're about to go, before your velocity has visibly changed. Use it to tell whether a Hold or Flick is actually steering you or you're just along for the ride.
 
-A scaled model of you and the nearby structures, floating in front of you. Arrows show which structures are closing on you, the push you get from your contacts, and recent hits and breaks with the speeds the game scored. Use it to see what actually carried you, and what broke a structure under you. You can turn on velocity arrows for you and the structures, individual contact pushes, and predicted-hit warnings, and choose the color palette.
+**Read the danger of a structure.** Each nearby structure gets a **normal-speed** arrow: how fast it is closing on you or separating. A long arrow pointing at you is a structure about to hit hard. A structure moving fast *alongside* you has a short arrow and is much less dangerous than its speed suggests. **Hit warnings** outline a structure in the warning color when it's predicted to hit you hard enough to break within the next ~0.35 s.
 
-### Iron Boots
+**Break reports.** When a structure breaks, the HUD freezes the impact for 5 s: where it touched you, dashed arrows for its velocity and yours, and a text report of what broke it (with additional information for structures hitting you).
 
-A cross-section of your feet on a box structure, showing the angle you are coming down at. The angle turns from green to red as you approach the game's cutoffs for breaking the structure with Iron Boots, and the break report says when that is what broke it. Use it to learn which landings break a structure and which ones you can ride.
+<details>
+<summary><b>The math: when does a structure break on you?</b></summary>
 
-### Slip Ball
+The break report shows something like:
 
-A top view of the face you are standing on, with your feet and how fast they are sliding over it. Two slip balls split that slide into overrun (ahead of or behind the structure) and sideways, with arrows for where the slide is heading. Use it to learn to stay centered on a moving structure. The face can turn with your direction of travel or with your head, and each ball can be turned off.
+```text
+Structure Broke, hit you
+Tier 3x 5.2 m/s + you 1.0 m/s
+160 deg, x0.66, Score 10.90 (>4)
+```
 
-### Flick
+Every structure has a **tier**: its base tier, +1 while moving faster than 3 m/s, and +1 while it's grounded (or floating).
 
-Axes that show where your Flick is trying to turn a structure, where the structure actually points, and how far it has drifted, with an optional readout. Use it to understand why a flicked structure keeps a tilt or settles somewhere new.
+| Structure | Base tier |
+| --- | --- |
+| Disc | 0 |
+| Ball, Pillar | 1 |
+| Cube | 2 |
+| Wall | 3 |
+| LargeRock (Boulder) | 5 |
 
-### Flight Path
+A hit counts when its score beats 4:
 
-Predicted paths for you and for structures you hold, flick or have just released, with optional wireframe copies along each path and a warning copy where a structure would hit you. Use it to plan a launch or a catch before you commit. Each part has its own switch, and paths can draw in the Physics HUD or in the world.
+```text
+score      = (your speed + tier × structure speed) × multiplier
+multiplier = min(1, 0.5 − 0.5 × (your speed / tier) × cos(angle))
+```
 
-### Instruments
+`angle` is the angle between your velocity and the structure's. Head-on (180°) pushes the multiplier toward 1. Moving the same way (0°) pulls it down, and once your speed matches the tier it reaches zero, so a structure you're traveling *with* can't break on you. Discs skip the test and break on any hit.
 
-Speed, altitude, heading, climb/sink and X/Z location readouts, an artificial horizon line, elevation markers for the map's floor and ceiling, velocity reticles that point along your direction of travel, and a pitch ladder and bank scale that read the tilt of the structure face you stand on. Each one can be turned on by itself, so you can add a reference only when you need it.
+Standing still, the score is just `0.5 × tier × structure speed`. A free Ball or Pillar needs about 4 m/s, a Cube about 3 m/s and a Wall about 2.7 m/s.
+
+More detail, including structure-against-structure breaks and ricochets: [game-physics-notes.md](https://github.com/mattbrid/RumbleFlightTrainer/blob/main/docs/game-physics-notes.md#player-hits).
+</details>
+
+**Worth trying out:** `HudShowStructureVelocity` (relative velocity arrows) and `HudShowPerStructureImpulse` (each contact's push separately, plus a gravity arrow) when you want to pick apart a multi-structure flight. The palette can be switched to the color-blind-friendly Okabe & Ito.
+
+## Flight Path
+
+*Off by default. I recommend trying out `ShowPredictedPath`, `HeldShowPredictedPath`, and `ShowStructureProjections` on the Flight Path tab.*
+
+<img src="https://raw.githubusercontent.com/mattbrid/RumbleFlightTrainer/main/docs/images/flight-path.png" alt="Predicted paths for player and a flicked structure" width="276">
+
+Where you and your structures are going over the next second. The Physics HUD tells you what's happening now; Flight Path tells you what happens next.
+
+- **Your path** (`ShowPredictedPath`) follows your velocity, gravity and whatever structure is carrying you.
+- **Structure paths** (`HeldShowPredictedPath`) follow the game's own Hold and Flick forces for structures you hold or flick, including bounces off the floor and other structures. After you let go, a released structure keeps its path for 1 s (`HeldStructureSeconds`).
+- **Projections** (`ShowStructureProjections`, `ShowPlayerProjections`) draw wireframe copies along each path, so you can see the structure's orientation when it gets there, not just its position.
+- If a structure's path would hit you hard enough to break, the path ends there and a copy in the warning color marks the hit.
+
+**How to use it:** hold or flick a structure and watch where its path ends up as you turn and move your hands. If the hit warning triggers, move your hands and/or move out of the flight path. When landing on a structure, aim to put your path through its path. While flying, watch how the structure is predicted to rotate or separate from you as you make adjustments.
+
+Paths draw inside the Physics HUD by default (`InPhysicsHud`); turn that off to draw them in the world. Raise `PredictionIntervalTicks` if the prediction costs you frames, but generally these fit in the overhead your CPU already has.
+
+## Iron Boots
+
+<img src="https://raw.githubusercontent.com/mattbrid/RumbleFlightTrainer/main/docs/images/iron-boots.png" alt="Iron Boots diagram with angle arc" width="218">
+
+A cross-section of your feet on a box structure (Cube, Pillar, Wall). It shows one of the most common ways a flight ends: landing or flying down on a structure in a way that triggers Iron Boots, which breaks it under you.
+
+The diagram appears when your feet touch a box structure while you're moving down (or rising slower than 1 m/s). It draws a line from your feet to the structure's center and the arc between that line and your velocity. The angle and arc change color:
+
+| Color | Meaning |
+| --- | --- |
+| Blue | You're rising. Iron Boots can't trigger. |
+| Green → yellow → orange | You're coming down, and getting closer to the game's cutoffs. |
+| Red | Both cutoffs are met: this breaks the structure. A retained **Last contact** that broke should always be red. |
+
+**How to use it:** generally, try catching yourself with your structure while you are still rising; this may prevent the HUD from appearing at all. When attempting to fly down, try keeping a shallow (flatter than about 15°) descent and always be moving away from the structure's center. Watch whether the color starts moving toward red. When a structure breaks, the report says **Iron Boots (N deg)** if Iron Boots caused it.
+
+<details>
+<summary><b>The math: the Iron Boots cutoffs</b></summary>
+
+When your feet are touching a structure, the game checks the direction of your velocity `v̂` (a unit vector):
+
+```text
+down = dot((0, −1, 0), v̂)                > 0.25    falling steeper than about 14.5° below horizontal
+aim  = dot(v̂, normalize(center − feet))  >= 0       not moving away from the structure's center
+```
+
+The angle the diagram shows is the angle between your velocity and the line to the center, `acos(aim)`, so anything up to 90° passes the aim test. Both tests have to pass, which is why the color follows whichever one you're further from. Speed doesn't matter: a slow, steep landing breaks the structure just as well as a fast one, so the fix is your *angle*, not slowing down.
+
+More detail: [game-physics-notes.md](https://github.com/mattbrid/RumbleFlightTrainer/blob/main/docs/game-physics-notes.md#iron-boots).
+</details>
+
+## Slip Ball
+
+<img src="https://raw.githubusercontent.com/mattbrid/RumbleFlightTrainer/main/docs/images/slip-ball.png" alt="Slip Ball panel with overrun and sideways balls" width="196">
+
+A view of the box structure face you're standing on, with your point of contact on it. It shows the other common failure: sliding off the structure. You have almost no grip on a structure, so when it changes speed or tilts, you keep going.
+
+- The **outline** is the face, turned so your direction of travel is up. The **dot** is your feet, and the **arrow** is how fast they're sliding over the face.
+- The **overrun ball** (vertical tube) shows sliding ahead of or behind the structure. Ball up: you're overrunning it, usually from going faster than your Hold or Flick can keep it under you. Ball down: the structure is pulling ahead of you.
+- The **sideways ball** (horizontal tube) shows sliding left or right, usually from banking harder than your sideways momentum can hold.
+- Each ball turns green → yellow → red as it nears the end of its tube (1 m/s of slip). The small **trend arrow** shows where the ball will be in 0.25 s: pointing back to center means you're catching the slide.
+
+**How to use it:** keep yourself on the structure's face and keep both balls centered. If the overrun ball creeps forward, ease off or pull the structure further ahead; if a trend arrow points in a direction you don't want to go, correct it fast before the ball catches up.
+
+## Flick
+
+<img src="https://raw.githubusercontent.com/mattbrid/RumbleFlightTrainer/main/docs/images/flick-axes.png" alt="Flick target axis and structure axis" width="342">
+
+Axes that show where your Flick is trying to put a structure and where the structure actually is. It answers the most common Flick question: *where is it trying to go?*
+
+- The **target axis** (structure color, with an inverted outline) is where the structure would settle and how it would point if it were left alone.
+- The **body axis** (black outline) shows how the structure actually points, drawn through its center of mass.
+- The two should match if you're not moving. When they don't, something is resisting it (the floor, another structure, you), or the controller has built up a correction.
+
+Try turning on **`ShowHandReferenceAxis`**, **`ShowTargetConnectors`** and **`ShowHudReadout`** to study Flick's quirks.
+
+<details>
+<summary><b>Advanced: plastic deformation, Flick offset, leftover tilt and cycling</b></summary>
+
+**Plastic deformation.** If a flicked structure is blocked (pressed against the floor, other structures, or the player), the Flick builds up a phantom force in that direction. When the block clears, the structure settles *offset* from where your hands point, and slowly drifts back (the offset halves in roughly 8 s). The hand reference axis (player color) shows the plain geometric target and the connector line shows the offset. This only builds up vertically and horizontally along the map's X axis, not along Z.
+
+**Flick offset.** Flick works out its target rotation relative to your chest's facing. Turning your head without moving causes your chest to lag behind, rolling the target around the Flick axis, as if you'd already cycled it before the cast. Watch the target axis's roll tick while you turn to see it.
+
+**Leftover tilt.** Rotation can wind up like position does. A structure that is blocked from rotating can stay tilted after it's free, because of a phantom torque the Flick builds up. The target axis shows where that tilt will settle.
+
+**Cycling.** Sweeping your hands in a loop adds roll to the target, even though your hands end up where they started. A 30° loop adds about 48° of roll; reversing the loop takes it back off. The readout's **cycle** value (0–360°) tracks it.
+
+**The math: plastic deformation.** Each physics step the Flick adds its position error to a running total, with no limit:
+
+```text
+error     = target − structure position
+integral += error × dt
+force     ∝ kp × error + ki × integral − damping
+```
+
+`ki` is 0.1 on X and Y and 0 on Z, which is why only those axes deform. The structure balances where `kp × error = −ki × integral`, an offset from the target that the next opposite error slowly unwinds. Full derivation: [game-physics-notes.md](https://github.com/mattbrid/RumbleFlightTrainer/blob/main/docs/game-physics-notes.md#flick-position-and-plastic-deformation).
+
+For cycling, the roll a loop adds (in radians) equals the solid angle the hand line sweeps: `2π × (1 − cos(a))` for a circle of half-angle `a`.
+</details>
+
+## Instruments
+
+*All off by default. Each has its own tab and switch.*
+
+<img src="https://raw.githubusercontent.com/mattbrid/RumbleFlightTrainer/main/docs/images/instruments.png" alt="Horizon, speed, heading and altitude instruments" width="600">
+
+Flight instruments for when the usual visual references are out of view, like high flights where you can't see the floor or walls.
+
+- **Horizon:** a level line at the true horizon, at eye height. The most useful one at altitude: it shows which way is level when all you can see is sky.
+- **Speed:** a tape with your speed in m/s.
+- **Heading:** the direction you're facing, with optional compass labels.
+- **Altitude:** your height in meters.
+- **Elevation markers** (on the Altitude tab): a bar from the map's floor to its ceiling, with your position and the ground under you. Tells you how much room you have above and below.
+- **Climb/Sink** and **X/Z location:** vertical speed and map coordinates, for when you want the exact numbers.
+
+**Velocity reticle, Pitch ladder and Bank scale** are there to complete the jet-fighter look, and I recommend leaving them off. Their ideas were reworked into Flight Path (where you're going) and the Slip Ball (how you're sliding on the face), which are more useful for actually flying.
+
+## Requirements
+
+MelonLoader 0.7.3. RUMBLE 0.6 also needs the [rumble-melonloader-compat](https://github.com/Faecous/rumble-melonloader-compat) patch kit. UIFramework is optional and provides the in-game settings menu.
+
+Every setting, its default and its effect are in the [GitHub README](https://github.com/mattbrid/RumbleFlightTrainer#settings-reference).
 
 ## Credits
 
@@ -68,12 +207,12 @@ Use the **Flick** tab. File section `[RumbleFlightTrainer_FlickDisplay]`.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `FlickDisplayEnabled` | `false` | Show Flick axes while the HUD is active. |
-| `ShowHandReferenceAxis` | `true` | Show the player-colored hand reference at Flick's geometric destination. |
+| `FlickDisplayEnabled` | `true` | Show Flick axes while the HUD is active. |
+| `ShowHandReferenceAxis` | `false` | Show the player-colored hand reference at Flick's geometric destination. |
 | `ShowControllerTargetAxes` | `true` | Show each structure's palette-colored Flick target with its position and orientation adjusted by the controller's accumulated error. |
 | `ShowStructureOrientationAxes` | `true` | Show each Flicked structure's current orientation at its center of mass. |
-| `ShowTargetConnectors` | `true` | Show a dimmed structure-color line from each geometric target to its integral-shifted position. |
-| `ShowHudReadout` | `true` | Show the latest structure's 0–360 degree cycle, XYZ axis drift in degrees, and XYZ integral position shift in meters at the bottom of the view. |
+| `ShowTargetConnectors` | `false` | Show a dimmed structure-color line from each geometric target to its integral-shifted position. |
+| `ShowHudReadout` | `false` | Show the latest structure's 0–360 degree cycle, XYZ axis drift in degrees, and XYZ integral position shift in meters at the bottom of the view. |
 
 ### Physics
 
@@ -121,7 +260,7 @@ File section `[RumbleFlightTrainer_SlipBallHud]`.
 
 ### Flight Path
 
-Use the **Flight Path** tab or edit `[RumbleFlightTrainer_Instrument_flightPath]` in the same file. This tab holds the path prediction: a line along your own path, lines along the paths of held, flicked and just-released structures, wireframe copies of structures along their paths, and the warning-colored copy at a predicted hit. Every feature has its own switch and none depends on the Velocity tab. Paths and copies are off for you and on for held structures by default, and nothing draws while all three switches are off.
+Use the **Flight Path** tab or edit `[RumbleFlightTrainer_Instrument_flightPath]` in the same file. This tab holds the path prediction: a line along your own path, lines along the paths of held, flicked and just-released structures, wireframe copies of structures along their paths, and the warning-colored copy at a predicted hit. Every feature has its own switch and none depends on the Velocity tab. Paths and copies are all off by default, and nothing draws while all three switches are off.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -288,7 +427,7 @@ One simulation steps you and every held, flicked or just-released structure at t
 
 **You.** Your hands and head follow your body, and only their motion relative to you carries forward for about a third of a second. A grounded player keeps walking at the current velocity. A structure the game reports touching your capsule carries you until you separate, and the pair moves as one body (the model gives you a mass of 40 kg, which is a guess). Otherwise you fall freely until your feet reach the floor. A body that runs into terrain it cannot step over (ground higher than 0.35 m) stops there, and its path ends.
 
-**Held and flicked structures.** The path follows a spring-and-damper model of the game's Hold or Flick force. Holding with both hands adds the second hand's force. A hold ends when the structure passes 8 m/s. A flick turns it toward its target rotation. A structure is predicted at any distance from you while you hold it.
+**Held and flicked structures.** A held structure's path follows a spring-and-damper model of the game's Hold force. Holding with both hands adds the second hand's force. A hold ends when the structure passes 8 m/s. A flicked structure follows the game's own Flick controllers. This includes the correction that builds while a flick is blocked: the structure can settle off the hand target and then swing past it once it is free. Its target rotation keeps following your hands. A structure is predicted at any distance from you while you hold it.
 
 **Floor and other structures.** Each structure is a box, or for the ball, disc and rocks the outline the physics HUD draws as a convex hull. Floor and structure contacts are solved together, following the engine's settings in RUMBLE 0.6: contact patches from the touching faces, patch friction, the physics materials (bounce only above the engine's bounce threshold), and sleeping after about 0.4 s of rest. Stacks of boxes stay put and structures that collide push each other. Stacks with rocks or the ball are less accurate, because the engine tips and rolls those in ways the model only roughly follows. The floor is the surface under each predicted position (a ray over every layer, cast down from just above each body's lowest point, so ledges and ceilings higher than a 0.35 m step are ignored). The player's own hitboxes never count as floor.
 

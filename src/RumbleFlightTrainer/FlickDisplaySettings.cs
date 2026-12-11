@@ -24,15 +24,15 @@ internal readonly record struct FlickDisplayStyle(bool ShowHandReferenceAxis, bo
         category.Entry("TargetAxesOutlineColor", string.Empty, "Removed.", is_hidden: true);
         bool removed = category.DeleteEntry("InPhysicsHud") | category.DeleteEntry("TargetAxesOutlineColor");
         var style = new FlickDisplayStyle(
-            category.Entry("ShowHandReferenceAxis", true,
+            category.Entry("ShowHandReferenceAxis", false,
                 "Show the player-colored hand reference at Flick's geometric destination.").Value,
             category.Entry("ShowControllerTargetAxes", true,
                 "Show each structure's palette-colored Flick target with its position and orientation adjusted by the controller's accumulated error.").Value,
             category.Entry("ShowStructureOrientationAxes", true,
                 "Show each Flicked structure's current orientation at its center of mass.").Value,
-            category.Entry("ShowTargetConnectors", true,
+            category.Entry("ShowTargetConnectors", false,
                 "Show a dimmed structure-color line from each geometric target to its integral-shifted position.").Value,
-            category.Entry("ShowHudReadout", true,
+            category.Entry("ShowHudReadout", false,
                 "Show cycle, target-axis drift and integral position shift for the most recently Flicked structure at the bottom of your view.").Value,
             category.ReadSlider("LineThicknessMm", LineThickness, 1,
                 "Target axis stroke width in mm. The hand, body, roll tick and shift connector widths scale with it.", logger) /

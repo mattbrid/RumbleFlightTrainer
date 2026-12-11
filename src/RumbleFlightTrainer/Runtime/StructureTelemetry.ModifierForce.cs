@@ -415,6 +415,10 @@ internal sealed partial class StructureTelemetry
             ModifierDrive? hold = recentHolds.Count > 0 ? recentHolds[0] : Recent(entry.HoldDrive, entry.HoldDriveSeconds);
             ModifierDrive? hold2 = recentHolds.Count > 1 ? recentHolds[1] : null;
             ModifierDrive? flick = Recent(entry.FlickDrive, entry.FlickDriveSeconds);
+            // The controller state from the same step lets the prediction step the game's own flick controllers.
+            if (flick is { } read && entry.FlickController is { } controller &&
+                Math.Abs(controller.FixedTime - entry.FlickDriveFixedTime) < Time.fixedDeltaTime * 0.5)
+                flick = read with { Controller = controller.State, TargetRotation = controller.Target };
             float extent = 0f;
             var half = System.Numerics.Vector3.Zero;
             var rotation = rigidbody.rotation;
